@@ -35,3 +35,5 @@
 | `accounts\auto.cfg` | setup / 控制台 | `enabled=0|1`、`threshold=N`;控制台底部「自動切換」點一下就切換 |
 | `accounts\protected.cfg` | setup / 控制台 | 特殊帳號名單,一行一個 |
 | `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,見 [addon-slack](../how-to/addon-slack.md) |
+| `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
+| `auto-deregister.log` | 控制台 | 關窗後自動註銷的紀錄:條件全過就自己刪 `ACTIVE_WINDOWS.md` 那一列,沒過就寫 PANEL request 通知管家 |

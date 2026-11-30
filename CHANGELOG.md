@@ -2,6 +2,19 @@
 
 ## 未發佈
 
+### 新增
+- **關窗後自動註銷**:控制台「關閉」流程結束後,同時符合五項就自己刪掉 `ACTIVE_WINDOWS.md` 那一列、不叫醒管家:
+  1. 視窗正常結束;
+  2. 報告已歸檔;
+  3. 沒有未結 request;
+  4. 沒有未讀 reply;
+  5. 工作目錄沒有未 commit 改動、也沒有未 push 的 commit。
+
+  只差報告還沒歸檔時會等,最多 30 分鐘;其他情況照舊寫 PANEL 通知管家。紀錄在 `coordination\live\auto-deregister.log`。
+- **卡片提醒**:長時間或高花費的窗顯示 🟡/🔴「建議寫交接、換新窗」;顧問、分析類的窗用 Opus 時顯示「💡 可改 Sonnet 省額度」。只是提醒,門檻在 `coordination\live\reminders.cfg`。
+- `/validation-day` 驗收日指令。
+- 工作窗的 primer 寫明 Slack 核准的範圍與界線。
+
 ### 修正
 - 用 `butler-update.ps1 -Print`(管家代跑或手動)更新時,一定判成失敗並自動還原(控制台的「更新」按鈕不受影響):`-Print` 印出的紀錄被當成 setup 的結束碼。
 

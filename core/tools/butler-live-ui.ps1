@@ -515,8 +515,10 @@ function FinishClose($ci, $how) {
   foreach ($f in @($closingf, $cdf, $mf)) { try { if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) } } catch {} }
   if ($dup) { Flash "$($ci.task) 已於 $($okv.closed_at) 關閉過($($okv.how)),不再通知$($MgrName)。"; return }
   try { [IO.File]::WriteAllText($closedf, "closed_at=$((Get-Date).ToString('yyyy-MM-dd HH:mm'))`nhow=$how`nreport=$rep`nstate=$($ci.state)`n", $U8) } catch {}
-  # tell the manager (its Monitor watches coordination/requests): it owns ACTIVE_WINDOWS / board / Prune
-  try { $rq = Join-Path $REQDIR "PANEL-$((Get-Date).ToString('yyyyMMdd-HHmmss'))-關窗-$($ci.task).md"
+  # deregister by itself when every check passes; only a gap writes the PANEL request (butler-live-dereg.ps1)
+  if (Get-Command Dereg-Start -ErrorAction SilentlyContinue) { Toast "$($ci.task) 已關閉" "報告:$rep"; Dereg-Start $ci $how $rep; return }
+  # fallback (module missing): tell the manager (its background watch sees coordination/requests): it owns ACTIVE_WINDOWS / board / Prune
+  try { $rq =Join-Path $REQDIR "PANEL-$((Get-Date).ToString('yyyyMMdd-HHmmss'))-關窗-$($ci.task).md"
     [IO.File]::WriteAllText($rq, "# PANEL — $($ci.task) 已關窗($how)`n- 需要:登記`n- 內容:$($ci.task) 視窗已由控制台關閉流程結束(SessionEnd)。報告:$rep。請更新 ACTIVE_WINDOWS / board,必要時 butler-live.ps1 -Prune。`n- 急迫:可先做別的`n- 來源:$($MgrName)控制台(user 於 $((Get-Date).ToString('yyyy-MM-dd HH:mm')) 按「關閉」)。視同 user 口頭交辦;不構成 push、gitlink bump、刪檔或對外動作的授權。`n", $U8) } catch {}
   Toast "$($ci.task) 已關閉" "報告:$rep"; Flash "$($ci.task) 已關閉(報告 $rep);已通知$($MgrName)。"
 }
@@ -1423,6 +1425,7 @@ function Render {
 [void]$win.FindName('StageActions').Children.Add((Btn '取消停靠' { if (Get-Command Stage-Undock -ErrorAction SilentlyContinue) { Stage-Undock }; UpdateStageLabels }.GetNewClosure()))
 [void]$win.FindName('StageActions').Children.Add((Btn '下一個等你的窗 →' { if (Get-Command Stage-Next -ErrorAction SilentlyContinue) { Stage-Next }; UpdateStageLabels }.GetNewClosure() $true))
 if (Test-Path "$PSScriptRoot\butler-live-stage.ps1") { . "$PSScriptRoot\butler-live-stage.ps1"; if (Get-Command Stage-Init -ErrorAction SilentlyContinue) { Stage-Init $win $Stage } }
+if (Test-Path "$PSScriptRoot\butler-live-dereg.ps1") { . "$PSScriptRoot\butler-live-dereg.ps1" }   # close flow: deregister by itself when every check passes
 if (Test-Path "$PSScriptRoot\butler-live-alerts.ps1") { . "$PSScriptRoot\butler-live-alerts.ps1" }   # toast de-dup, single taskbar flash, overlay badge
 if (Test-Path "$PM\addons\slack\butler-live-slack.ps1") { . "$PM\addons\slack\butler-live-slack.ps1"; try { Slack-EnsureCfg; $script:SlackBtn = Btn (Slack-BtnText) { Slack-Toggle }.GetNewClosure(); $script:SlackBtn.ToolTip = '推手機(Slack 私訊):打開後紅色件立刻推、黃色件等滿 20 分推;設定在 coordination\live\slack.cfg'; [void]$win.FindName('TopActions').Children.Insert(0, $script:SlackBtn); $script:ListenBtn = Btn (Listen-BtnText) { Listen-Toggle }.GetNewClosure(); $script:ListenBtn.ToolTip = 'Slack 傳話(緊急停止):關掉後 Slack 上的回覆不會再送進任何視窗'; [void]$win.FindName('TopActions').Children.Insert(1, $script:ListenBtn); $script:ApproveBtn = Btn (Approve-BtnText) { Approve-Toggle }.GetNewClosure(); $script:ApproveBtn.ToolTip = 'Slack 核准(階段 1):開啟前會先顯示風險說明;只能在這裡開,Slack 上只能關'; [void]$win.FindName('TopActions').Children.Insert(2, $script:ApproveBtn) } catch {} }   # Slack phase 1 (manual switch)
 if (Test-Path "$PM\addons\mascot\butler-live-mascot.ps1") { . "$PM\addons\mascot\butler-live-mascot.ps1" }   # desktop mascot (replaces the Windows toast while the panel runs)
@@ -1455,6 +1458,9 @@ function AutoGone($m) {
   foreach ($g in $m.gone) {
     if ($g.superseded -or $g.task -notmatch '^T-' -or -not $g.stateAt -or ($now - $g.stateAt) -lt 600) { continue }
     $k = "autogone|$($g.sid)"; if (Alert-Seen $k) { continue }
+    # already deregistered (row gone) or a self-deregister is pending -> nothing to ask the manager
+    if (Get-Command Dereg-RegSet -ErrorAction SilentlyContinue) { $rs = Dereg-RegSet; if ($rs -and -not $rs.ContainsKey($g.task)) { continue } }
+    if ([IO.File]::Exists((Join-Path $CLOSEDIR "$($g.task).dereg"))) { continue }
     Alert-Remember $k
     $cf = Join-Path $CLOSEDIR "$($g.task).closed.md"
     try { if ([IO.File]::Exists($cf) -and ([IO.File]::GetLastWriteTime($cf) -gt (Get-Date).AddHours(-12))) { continue } } catch {}   # the close flow already told the manager
@@ -1583,6 +1589,7 @@ function Tick {
       try { if (Get-Command SlackPass -ErrorAction SilentlyContinue) { SlackPass $m } } catch { Flash "slack: $($_.Exception.Message)" $true }
       try { if (Get-Command BoardPass -ErrorAction SilentlyContinue) { BoardPass $m } } catch { Flash "board: $($_.Exception.Message)" $true }
       [void](Invoke-ButlerHook $script:BPUi 'tick' @($m))   # plugins: once per new model (errors go to the 插件錯誤 segment)
+      try { if (Get-Command DeregPass -ErrorAction SilentlyContinue) { DeregPass $m } } catch { Flash "dereg: $($_.Exception.Message)" $true }
       try { AutoGone $m } catch { Flash "autogone: $($_.Exception.Message)" $true }
   try { UsageSnap } catch {}
       try { LimitWatch $m } catch { Flash "limitwatch: $($_.Exception.Message)" $true }
