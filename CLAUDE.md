@@ -38,7 +38,7 @@
 | `docs/` | 說明書:getting-started、how-to、reference、explanation、troubleshooting |
 
 ## 開機程序(每個新管家 session)
-→ `/boot`。必做:**先更新 `coordination/manager-peer.txt`**(新 worker 靠它回報上線)、報 in-flight 與待處理量、**重掛 Monitor**(盯 `reports/inbox/` + `coordination/requests/`)、報當前 model。
+→ `/boot`。必做:**先更新 `coordination/manager-peer.txt`**(新 worker 靠它回報上線)、報 in-flight 與待處理量、**啟動背景監看**(`core/tools/butler-inbox-watch.sh`,用 Bash `run_in_background`;盯 `reports/inbox/` + `coordination/requests/`,有沒提醒過的新檔才叫醒一次)、報當前 model。**不要用 Monitor 工具**(30 分鐘到期就叫醒一次,很耗額度)。
 重開機後窗全死 → `/resume-workers`(開窗前先給 user 看清單)。
 
 ## 開窗 gate(順序不可跳)
@@ -55,7 +55,7 @@
 - 跨多專案批次掃描:提議 workflow,**user 明說才用**。
 
 ## 收報、request、結窗
-- **收報** → `/process-reports`(Monitor 觸發或 user 叫)。歸檔 `reports/processed/` 不可覆蓋同名檔(已由 butler-hook.sh 強制)。
+- **收報** → `/process-reports`(背景監看叫醒或 user 叫;處理完再啟動一次背景監看)。歸檔 `reports/processed/` 不可覆蓋同名檔(已由 butler-hook.sh 強制)。
   **收報時檢查:若 `personal\RULES.md` 有「收報時」規則,照做。**
 - **Done/Closed 立即搬 `DONE_ARCHIVE.md`,board 不留。**「交 QA 即 Done」需 user 明說。
 - **Review 列移出 board,只存在 `VALIDATION_QUEUE.md`。**

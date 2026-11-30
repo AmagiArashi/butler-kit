@@ -6,7 +6,7 @@
 | `CLAUDE.md` | 管家規則 |
 | `setup.ps1` | 安裝器 |
 | `VERSION` | 目前版本號(setup 健檢與控制台的新版提醒都讀它) |
-| `core\tools\` | 開窗、hook、狀態列、控制台、帳號、關窗腳本;`butler-config.ps1` 讀設定 |
+| `core\tools\` | 開窗、hook、狀態列、控制台、帳號、關窗腳本;`butler-config.ps1` 讀設定;`butler-inbox-watch.sh` 管家的背景監看 |
 | `core\skills\` | 管家指令 |
 | `core\templates\` | primer 範本、任務板骨架、報告範本、settings 範本 |
 | `core\docs\` | 執行期規則、commit 規範、匯流排協定、控制台維護手冊 |
@@ -20,7 +20,7 @@
 |---|---|---|
 | `personal\` | 你的設定、專案清單、個人規則 | setup.ps1 |
 | `TASK_BOARD.md` 等任務板、`tasks\`、`reports\` | 你的任務資料 | 管家 |
-| `coordination\` | 視窗之間的訊息、心跳、帳號設定 | 工具執行時 |
+| `coordination\` | 視窗之間的訊息、心跳、帳號設定;管家背景監看提醒過的檔名 `coordination\live\manager-notified.txt` | 工具執行時 |
 | `tmp\`、`logs_drop\` | 暫存、log;一鍵更新的舊檔備份 `tmp\update-backup\` 與紀錄 `tmp\update-*.log` 也在這裡 | 工具執行時 |
 | `.claude\` | 安裝進來的 skills 與專案設定 | setup.ps1 |
 | `*.exe` | 安裝時編的程式 | setup.ps1 |

@@ -1,6 +1,6 @@
 ---
 name: boot
-description: 管家開機程序(新 session 第一動):更新 manager-peer、報 in-flight、未收報告、未決與可驗摘要、重掛 Monitor、報 model。口語同義:「開機」「管家上線」。重開機後窗全死改用 /resume-workers。
+description: 管家開機程序(新 session 第一動):更新 manager-peer、報 in-flight、未收報告、未決與可驗摘要、啟動背景監看、報 model。口語同義:「開機」「管家上線」。重開機後窗全死改用 /resume-workers。
 ---
 規則本體在 `CLAUDE.md`「開機程序」。照順序做,最後一則彙整回報,不逐步打斷 user。
 
@@ -11,6 +11,9 @@ description: 管家開機程序(新 session 第一動):更新 manager-peer、報
    - 多數窗的 pipe 已失效(剛重開機)⇒ 提示改跑 `/resume-workers`。
 4. **待處理量**:`reports/inbox/` 檔數、`coordination/requests/` 檔數(該目錄剩下的 = 還沒處理完的)。
 5. **PENDING_DECISIONS** Open 前幾項(只讀到「## 歷史已決」之前)、**VALIDATION_QUEUE**「現在就能驗」摘要。
-6. **重掛 Monitor**:盯 `reports/inbox/` 與 `coordination/requests/` 新檔 → 觸發 `/process-reports`、`/reply-request`。
+6. **啟動背景監看**:用 Bash 的 `run_in_background` 跑 `bash {PM}/core/tools/butler-inbox-watch.sh`(`{PM}` 換成本資料夾,斜線用 `/`)。
+   - 它每 30 秒看一次 `reports/inbox/` 與 `coordination/requests/`;出現沒提醒過的新檔才結束,這時你會被叫醒一次。叫醒後照輸出跑 `/process-reports` 或 `/reply-request`,**處理完再啟動一次**。
+   - 每個檔只提醒一次:留在原地等 user 決定的 request 不會再叫醒你。重複啟動也沒關係,舊的會自己退出。
+   - **不要用 Monitor 工具**:它 30 分鐘就到期,每次到期都會叫醒你重掛,一天最多 48 次,大多是快取已冷的叫醒,很耗額度。
 7. **報 model**:重啟後可能被 pin 到別的 model;管家預設 Opus,不是就提醒 user 切回。
 8. 回報格式:一段「現在有誰在等你、等什麼」放最前面,其餘用表。

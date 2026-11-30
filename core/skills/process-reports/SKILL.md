@@ -1,6 +1,6 @@
 ---
 name: process-reports
-description: 收報+mini-sediment(Monitor 觸發或 user 叫)。口語同義:「請檢查報告」。
+description: 收報+mini-sediment(背景監看叫醒或 user 叫)。口語同義:「請檢查報告」。
 ---
 1. 掃 `reports/inbox/`,逐份:讀 → 移 `reports/processed/` → follow-up 分流(驗收類→`VALIDATION_QUEUE.md`;doc 沉澱→沉澱桶;其餘→INBOX 帶 P 級)。
 2. board 更新:狀態+摘要(≤200字);完整歷程 append 進 `tasks/T-xxx.md`「## 歷程」。Done/Closed→立即搬 `DONE_ARCHIVE.md`(Result Note 完整),board 不留;Review 列→搬 `VALIDATION_QUEUE.md`,board 不留。
@@ -12,3 +12,6 @@ description: 收報+mini-sediment(Monitor 觸發或 user 叫)。口語同義:「
 ## 收報核對:交付順序
 - 報告有 commit 時,核對 commits 表每一顆都填了「驗收方式」(自證附證據 / user 確認 / 待外部環境驗)與「push 狀態」(已推 / 待授權 / 已推待驗)。缺或對不到驗收紀錄 ⇒ 回請補。
 - 「待授權」的 commit 彙整成一份清單給 user 一次問;「已推待驗」的記進 `VALIDATION_QUEUE.md`。規則本體在 `core/templates/primer/_inc-commit.md`。
+
+## 收完之後
+這次是背景監看叫醒的 ⇒ 處理完用 Bash `run_in_background` 再啟動一次 `core/tools/butler-inbox-watch.sh`(見 `/boot` 第 6 步)。
