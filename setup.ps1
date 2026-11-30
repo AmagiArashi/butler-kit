@@ -1,7 +1,9 @@
 ﻿# setup.ps1 - butler-kit 安裝 / 附屬功能 / 健檢 / 移除(v0.1.0)。PowerShell 5.1;本檔存成 UTF-8 有 BOM。
 # 用法(在本資料夾):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask              # 一題一題問(5 題 + 設定資料夾),Enter = 預設
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 [選項]            # 不問,照參數與預設裝
+#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask              # 一題一題問(6 題),Enter = 預設
+#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Yes [選項]       # 不問,照參數與預設裝(請 Claude 代裝時用這個;不帶 -Ask 也一樣)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Zip <zip> [-InstallDir C:\work\butler-kit] [選項]   # 從 zip 解壓到正確位置再安裝 / 更新
+#   ... -Launch                                                                       # 安裝 + 健檢全過後,直接開管家與控制台
 #   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -WhatIf          # 只列出會做的事,不寫任何檔
 #   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Addon gemini    # 附屬功能:slack / mascot / codex / gemini
 #   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Doctor          # 健檢(唯讀)
@@ -15,7 +17,8 @@
 param(
   [string]$ConfigDir = '', [string]$ProjectsRoot = '', [string[]]$Projects = @(), [string]$Model = '',
   [ValidateSet('', 'on', 'off')][string]$AutoSwitch = '', [int]$SwitchAt = 0, [string[]]$Protected = @(), [string]$ManagerName = '',
-  [switch]$Ask, [switch]$NoExe, [switch]$ForceStatusLine,
+  [switch]$Ask, [switch]$Yes, [switch]$NoExe, [switch]$ForceStatusLine, [switch]$Launch,
+  [string]$Zip = '', [string]$InstallDir = '',
   [ValidateSet('', 'slack', 'mascot', 'codex', 'gemini')][string]$Addon = '', [switch]$Doctor, [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -26,8 +29,32 @@ $U8 = New-Object System.Text.UTF8Encoding($false)
 $PM = $Root; . (Join-Path $Root 'core\tools\butler-config.ps1')   # 目前的 personal\butler.cfg(沒有就是預設值)
 $Manifest = Join-Path $Root 'personal\install-manifest.json'
 $Stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+if ($Yes) { $Ask = $false }   # -Yes = parameter mode (nobody can answer Read-Host when Claude runs the install)
 
 function Say($t) { Write-Output $t }
+
+# ===================== -Zip:解壓到正確位置,再用那裡的 setup.ps1 安裝 / 更新 =====================
+# Windows「解壓縮全部」預設會多一層資料夾(…\butler-kit-v0.1.0\butler-kit\);這裡直接放到 -InstallDir(預設 C:\work\butler-kit)。
+# personal\、任務資料、coordination\ 不在 zip 裡,覆蓋更新不會動到它們。
+if ($Zip) {
+  if (-not (Test-Path -LiteralPath $Zip)) { Write-Output "找不到 zip:$Zip"; exit 1 }
+  if (-not $InstallDir) { $InstallDir = 'C:\work\butler-kit' }
+  $InstallDir = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($InstallDir))
+  Write-Output "從 zip 安裝:$Zip → $InstallDir"
+  if ($WhatIfPreference) { Write-Output "(預演)會解壓到 $InstallDir 再執行那裡的 setup.ps1;沒有寫入任何檔案。"; exit 0 }
+  $unz = Join-Path $env:TEMP "butler-kit-unzip-$Stamp"
+  Expand-Archive -LiteralPath $Zip -DestinationPath $unz -Force
+  $kitSetup = Get-ChildItem $unz -Recurse -Filter 'setup.ps1' -File | Where-Object { Test-Path (Join-Path $_.DirectoryName 'core\tools\butler-config.ps1') } | Select-Object -First 1
+  if (-not $kitSetup) { Write-Output 'zip 裡找不到 butler-kit(要有 setup.ps1 與 core\tools)。'; exit 1 }
+  if (-not (Test-Path $InstallDir)) { [void](New-Item -ItemType Directory -Path $InstallDir -Force) }
+  Copy-Item (Join-Path $kitSetup.DirectoryName '*') $InstallDir -Recurse -Force
+  try { Remove-Item -LiteralPath $unz -Recurse -Force } catch {}
+  Write-Output "  已放到 $InstallDir"
+  $fw = @{}
+  foreach ($k in 'ConfigDir', 'ProjectsRoot', 'Projects', 'Model', 'AutoSwitch', 'SwitchAt', 'Protected', 'ManagerName', 'Ask', 'Yes', 'NoExe', 'ForceStatusLine', 'Launch') { if ($PSBoundParameters.ContainsKey($k)) { $fw[$k] = $PSBoundParameters[$k] } }
+  & (Join-Path $InstallDir 'setup.ps1') @fw
+  exit $LASTEXITCODE
+}
 function Do-It($target, $what) { return $PSCmdlet.ShouldProcess($target, $what) }
 function Ensure-Dir($p) { if (-not (Test-Path $p)) { if (Do-It $p 'create folder') { [void](New-Item -ItemType Directory -Path $p -Force) } } }
 function Copy-IfMissing($fromRel, $toRel) {
@@ -64,18 +91,36 @@ function Backup-Settings($sp, $m) {
 }
 
 # ===================== -Doctor(唯讀健檢) =====================
+# Git Bash: hooks and the status line run in it. Look next to the git on PATH first (scoop / winget / per-user installs), then the usual places.
+function Find-GitBash {
+  $c = @(); if ($env:CLAUDE_CODE_GIT_BASH_PATH) { $c += $env:CLAUDE_CODE_GIT_BASH_PATH }
+  foreach ($g in @(Get-Command git.exe -All -ErrorAction SilentlyContinue)) { $d = Split-Path $g.Source; foreach ($up in @($d, (Split-Path $d), (Split-Path (Split-Path $d)))) { if ($up) { $c += (Join-Path $up 'bin\bash.exe') } } }
+  $c += @("$env:ProgramFiles\Git\bin\bash.exe", "${env:ProgramFiles(x86)}\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe", "$env:USERPROFILE\scoop\apps\git\current\bin\bash.exe")
+  return ($c | Where-Object { $_ -and $_ -notmatch '\\System32\\' -and (Test-Path $_) } | Select-Object -First 1)
+}
 function Run-Doctor {
   $rows = New-Object System.Collections.Generic.List[object]
   function Add-Row($lvl, $item, $msg) { $rows.Add([pscustomobject]@{ 結果 = $lvl; 項目 = $item; 說明 = $msg }) }
-  $bash = @("$env:ProgramFiles\Git\bin\bash.exe", "${env:ProgramFiles(x86)}\Git\bin\bash.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-  if (-not $bash) { Add-Row 'FAIL' 'Git Bash' '找不到 Git\bin\bash.exe(hooks 與狀態列需要 Git for Windows)' }
+  # -Doctor -ConfigDir <dir>: check that folder instead of the one in personal\butler.cfg (and say so)
+  if ($ConfigDir) {
+    $cdx = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($ConfigDir)).TrimEnd('\')
+    if ($cdx -ine $BUTLER.claude_config_dir) { Add-Row 'INFO' '-ConfigDir' "檢查 $cdx(personal\butler.cfg 記的是 $($BUTLER.claude_config_dir),工具實際用的是後者)" }
+    $BUTLER.claude_config_dir = $cdx; $BUTLER.claude_settings = Join-Path $cdx 'settings.json'
+  }
+  $bash = Find-GitBash
+  if (-not $bash) { Add-Row 'FAIL' 'Git Bash' '找不到 Git 的 bash.exe(試過 PATH 上的 git 與常見安裝位置);hooks 與狀態列需要 Git for Windows' }
   else {
+    Add-Row 'PASS' 'Git Bash' $bash
     foreach ($sh in 'butler-hook.sh', 'butler-statusline.sh') {
       $out = (& $bash -c ". '$RootPosix/core/tools/$sh' --print-root" 2>&1 | Out-String).Trim()
       if ($out -match [regex]::Escape($RootPosix)) { Add-Row 'PASS' "$sh 根目錄" $RootPosix } else { Add-Row 'FAIL' "$sh 根目錄" "印出:$out" }
       & $bash -n (Join-Path $Root "core\tools\$sh") 2>$null; if ($LASTEXITCODE -eq 0) { Add-Row 'PASS' "$sh 語法" 'bash -n OK' } else { Add-Row 'FAIL' "$sh 語法" 'bash -n 失敗' }
     }
   }
+  $ce = Find-ClaudeExe
+  if (-not $ce) { Add-Row 'FAIL' 'Claude Code' '找不到 claude(PATH 與 %USERPROFILE%\.local\bin 都沒有);請先安裝 Claude Code' }
+  elseif ($ce -like '*.exe') { Add-Row 'PASS' 'Claude Code' $ce }
+  else { Add-Row 'WARN' 'Claude Code' "$ce 是 npm 版:可以開窗,但控制台的關窗與存活偵測認的是 claude.exe;建議改用原生安裝版" }
   $cd = $BUTLER.claude_config_dir
   if (Test-Path $cd) { Add-Row 'PASS' 'Claude 設定資料夾' $cd } else { Add-Row 'WARN' 'Claude 設定資料夾' "$cd 不存在(第一次登入 Claude 後才會有)" }
   $sp = $BUTLER.claude_settings; $st = $null; try { $st = Read-Json $sp } catch { Add-Row 'FAIL' 'settings.json' "讀不了:$($_.Exception.Message)" }
@@ -176,6 +221,16 @@ if ($Addon) {
     }
     'mascot' { Say 'mascot:addons\mascot 在就會載入,不用安裝。控制台上方「🐱 桌面角色」開關;右鍵角色可換造型 / 大小 / 隱藏。' }
     'codex' {
+      $cfgF = Join-Path $Root 'personal\butler.cfg'
+      if (Test-Path $cfgF) {
+        $ct = [IO.File]::ReadAllText($cfgF, $U8)
+        if ($ct -notmatch '(?m)^show_codex=on') {
+          if (Do-It $cfgF 'show Codex usage in the console') {
+            $ct = ($ct -replace '(?m)^show_codex=.*(\r?\n)?', '').TrimEnd() + "`r`nshow_codex=on`r`n"
+            [IO.File]::WriteAllText($cfgF, $ct, $U8); Say '  控制台會開始顯示 Codex 用量(personal\butler.cfg 的 show_codex=on;重開控制台生效)。'
+          }
+        }
+      }
       if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { Say '⚠ 找不到 codex 指令:先裝 Codex CLI 並登入。' }
       Say 'codex:在一般終端機執行一次  claude mcp add codex -s user -- codex mcp-server'
       Say '  (用隔離設定資料夾時,先 set CLAUDE_CONFIG_DIR=<該資料夾> 再執行)。primer 的 <!-- @include? codex --> 會自動帶入生圖規則。'
@@ -191,25 +246,26 @@ if ($Ask) { Say '一題一題問,直接按 Enter = 用括號裡的預設值。' 
 
 # 題 0:Claude 設定資料夾
 $cfgDefault = $(if ($ConfigDir) { $ConfigDir } else { $BUTLER.claude_config_dir })
-$ConfigDir = Ask-Value 'Claude 設定資料夾(測試時填一個新的空資料夾)' $cfgDefault
+$ConfigDir = Ask-Value '1/6 Claude 設定資料夾(試裝時填一個新的空資料夾)' $cfgDefault
 # 題 1:專案資料夾
 $prDefault = $(if ($ProjectsRoot) { $ProjectsRoot } elseif ($BUTLER.projects_root) { $BUTLER.projects_root } else { Split-Path $Root -Parent })
-$ProjectsRoot = Ask-Value '1/5 你的專案都放在哪個資料夾?' $prDefault
+$ProjectsRoot = Ask-Value '2/6 你的專案都放在哪個資料夾?' $prDefault
 # 題 2:管哪些專案(掃描有 .git 的子資料夾)
 $found = @(); if (Test-Path $ProjectsRoot) { $found = @(Get-ChildItem $ProjectsRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $Root -and (Test-Path (Join-Path $_.FullName '.git')) }) }
 if ($Projects.Count) { $pick = @($found | Where-Object { $Projects -contains $_.Name }) } else { $pick = $found }
 if ($Ask -and $found.Count) {
-  Say "2/5 找到 $($found.Count) 個專案:"; for ($i = 0; $i -lt $found.Count; $i++) { Say ("   {0,2}. {1}" -f ($i + 1), $found[$i].Name) }
+  Say "3/6 找到 $($found.Count) 個專案:"; for ($i = 0; $i -lt $found.Count; $i++) { Say ("   {0,2}. {1}" -f ($i + 1), $found[$i].Name) }
   $a = Read-Host '   要管哪些?輸入編號(例 1,3)、all = 全部、none = 先不加 [all]'
   if ($a -match '^\s*none\s*$') { $pick = @() } elseif ($a -match '\d') { $pick = @(($a -split '[,\s]+') | Where-Object { $_ -match '^\d+$' } | ForEach-Object { $found[[int]$_ - 1] } | Where-Object { $_ }) }
-} elseif ($Ask) { Say "2/5 $ProjectsRoot 底下沒找到有 .git 的資料夾;之後可在 personal\projects.csv 自己加。" }
+} elseif ($Ask) { Say "3/6 $ProjectsRoot 底下沒找到有 .git 的資料夾;之後可在 personal\projects.csv 自己加。" }
+if (-not $Ask -and -not $found.Count) { Say "  ⚠ $ProjectsRoot 底下沒有找到有 .git 的專案資料夾。專案放在別處就加 -ProjectsRoot <資料夾> 再跑一次,或之後在 personal\projects.csv 自己加。" }
 # 題 3~5
-$Model = Ask-Value '3/5 開新窗預設用哪個 model?(opus / sonnet)' $(if ($Model) { $Model } else { $BUTLER.default_model })
-$AutoSwitch = Ask-Value '4/5 帳號用完時自動換到別的帳號?(on / off)' $(if ($AutoSwitch) { $AutoSwitch } else { $BUTLER.auto_switch })
+$Model = Ask-Value '4/6 開新窗預設用哪個 model?(opus / sonnet)' $(if ($Model) { $Model } else { $BUTLER.default_model })
+$AutoSwitch = Ask-Value '5/6 帳號用完時自動換到別的帳號?(on / off)' $(if ($AutoSwitch) { $AutoSwitch } else { $BUTLER.auto_switch })
 $swDef = $(if ($SwitchAt) { $SwitchAt } else { [int]$BUTLER.switch_at }); $SwitchAt = [int](Ask-Value '   用到幾 % 算用完?(50~100)' $swDef)
 $SwitchAt = [math]::Max(50, [math]::Min(100, $SwitchAt))
 $protDef = $(if ($Protected.Count) { $Protected -join ',' } else { '沒有' })
-$pa = Ask-Value '5/5 有沒有「只能 user 明說才用」的特殊帳號?(帳號名,逗號分開)' $protDef
+$pa = Ask-Value '6/6 有沒有「只能 user 明說才用」的特殊帳號?(帳號名,逗號分開)' $protDef
 $Protected = @(($pa -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne '沒有' -and $_ -ne 'none' })
 if (-not $ManagerName) { $ManagerName = $MgrName }
 
@@ -318,9 +374,24 @@ else {
 
 Save-Manifest $m
 Say ''
+if ($WhatIfPreference) { Say '預演完畢,沒有寫入任何檔案。拿掉 -WhatIf 再跑一次就會真的安裝。'; exit 0 }
 Say "完成。設定資料夾:$($BUTLER.claude_config_dir) · 管家名稱:$ManagerName · model:$Model · 自動換帳號:$AutoSwitch $SwitchAt%"
+$mgrTitle = Butler-Title $MgrName
+$launched = $false
+if ($Launch) {
+  Say ''; Say '[6] 健檢'
+  $rc = Run-Doctor; $rc | Where-Object { $_ -isnot [int] }; $code = @($rc | Where-Object { $_ -is [int] })[-1]
+  if ($code -eq 0) { & (Join-Path $Root 'core\tools\butler-manager.ps1'); $launched = $true; Say "[7] 已開「$mgrTitle」分頁與控制台" }
+  else { Say '  ⚠ 健檢有 FAIL,先不開管家;照上表說明處理,或看 docs\troubleshooting.md。' }
+}
 Say '下一步:'
-Say "  1. 健檢:powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\setup.ps1`" -Doctor"
-Say "  2. 開管家窗 + 控制台:powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\core\tools\butler-manager.ps1`""
-Say '  3. 加帳號:控制台底部「+ 帳號」(會開登入視窗,要你自己登入)。'
-Say '  4. 附屬功能:setup.ps1 -Addon slack | mascot | codex | gemini(說明見 docs\how-to\addon-*.md)'
+if (-not $launched) {
+  Say "  1. 健檢:powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\setup.ps1`" -Doctor"
+  Say "  2. 開管家窗 + 控制台:powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\core\tools\butler-manager.ps1`""
+}
+Say '需要你本人做的事【人工】(其他步驟可以請 Claude 代做):'
+Say "  ・新開的「$mgrTitle」分頁問「信任這個資料夾?」→ 選 Yes"
+Say "  ・在「$mgrTitle」分頁登入 Claude(會開瀏覽器;設定資料夾是新的時一定要登入一次)"
+Say '  ・登入後打 /boot 按 Enter;控制台出現「管家」那一列就好了'
+Say '  ・(選做)控制台底部「+ 帳號」再加一個帳號,才有帳號接力'
+Say '附屬功能:setup.ps1 -Addon slack | mascot | codex | gemini(說明見 docs\how-to\addon-*.md)'
