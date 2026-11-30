@@ -33,12 +33,12 @@
 
 1. 下載新版的 `butler-kit-v<版本>.zip`。
 2. 關掉控制台和所有用這套工具開的窗。
-3. 在檔案總管對新 zip 按右鍵 →「解壓縮全部」→ 目的地填 butler-kit 的**上一層**(例 `C:\work`),遇到同名檔選「取代」。
-   **做到了**:`personal\`、任務資料都還在(它們不在 zip 裡,不會被蓋掉)。
-4. 在「終端機」(butler-kit 資料夾)重新安裝並健檢:
+3. 在「終端機」(butler-kit 資料夾),用新 zip 更新(會解壓到這個資料夾、蓋掉舊檔,再重新安裝):
    ```
-   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Zip <新 zip 的路徑> -InstallDir C:\work\butler-kit
    ```
+   **做到了**:出現「完成。」;`personal\`、任務資料都還在(它們不在 zip 裡,不會被蓋掉)。
+4. 在「終端機」,健檢:
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Doctor
    ```

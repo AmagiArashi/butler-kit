@@ -12,7 +12,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Doctor
 | 指令貼上後被拆成兩行、跑出奇怪錯誤 | 終端機把長指令斷行了 | 指令要整行貼上。路徑有空白時用 `"` 包起來 |
 | zip 解壓後執行出現「無法載入…未經數位簽署」或檔案被封鎖 | 從網路下載的 zip 被 Windows 標記 | 指令照抄帶 `-ExecutionPolicy Bypass`;還不行就在 butler-kit 資料夾跑 `Get-ChildItem -Recurse \| Unblock-File` |
 | `git pull` 或 `/butler-update` 出現「not a git repository」 | 這份是用 zip 安裝的,沒有 git 紀錄 | 照 [更新](how-to/update.md#用-zip-安裝的怎麼更新) 的 zip 做法 |
-| 「找不到 Git\bin\bash.exe」(doctor FAIL) | 沒裝 Git for Windows | 安裝 [Git for Windows](https://git-scm.com/download/win),再跑 `setup.ps1` |
+| 「找不到 Git 的 bash.exe」(doctor FAIL) | 沒裝 Git for Windows,或裝在很特別的地方 | 安裝 [Git for Windows](https://git-scm.com/download/win);已經裝了就確認 `where git` 有結果,或設環境變數 `CLAUDE_CODE_GIT_BASH_PATH` 指到 `bash.exe` |
+| doctor「Claude Code」WARN:npm 版 | 只有 `claude.cmd`(用 npm 裝的) | 能用,但關窗與存活偵測需要原生版;照 Claude Code 官網改裝原生版 |
+| 解壓後多一層資料夾(`…\butler-kit-v0.1.0\butler-kit\`) | 「解壓縮全部」的預設目的地 | 用 `setup.ps1 -Zip <zip> -InstallDir C:\work\butler-kit`,或解壓時目的地改成 `C:\work` |
+| 預演(`-WhatIf`)看起來像裝好了 | — | 預演最後會寫「預演完畢,沒有寫入任何檔案」;拿掉 `-WhatIf` 才會真的安裝 |
 | doctor:hooks FAIL | 設定檔裡沒有指向這個資料夾的 hook | 重跑 `setup.ps1`(沒換資料夾就不用帶參數) |
 | doctor:statusLine FAIL「是別的狀態列」 | 你已經裝過別的狀態列 | 要換成本工具的:`setup.ps1 -ForceStatusLine`(舊的會記下) |
 | doctor:.ps1 編碼 FAIL | 檔案被編輯器存掉了 BOM | 用 `git checkout -- <檔名>` 還原,或重新 clone |

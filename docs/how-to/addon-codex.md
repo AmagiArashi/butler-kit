@@ -12,7 +12,7 @@
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Addon codex
    ```
-   **做到了**:畫面印出一行 `claude mcp add codex …`。
+   **做到了**:畫面印出一行 `claude mcp add codex …`,並說控制台會開始顯示 Codex 用量(沒裝 Codex 的人控制台完全不會出現 Codex)。
 2. (選用:)用的是試裝的設定資料夾時,先在同一個終端機打:
    ```
    set CLAUDE_CONFIG_DIR=C:\Users\<你>\.claude-butlertest

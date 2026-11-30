@@ -15,7 +15,7 @@ cd C:\work\butler-kit
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 ```
-沒有 git 的話,下載 `butler-kit-v0.1.0.zip`,解壓到 `C:\work`,再從第二個指令開始。
+沒有 git 的話,下載 `butler-kit-v0.1.0.zip`,解壓到 `C:\work`(目的地不要用預設的 `…\butler-kit-v0.1.0`),再從第二個指令開始。也可以請 Claude 幫你裝,見 [開始使用](docs/getting-started.md#讓-claude-幫你裝推薦)。
 詳細步驟看 [docs/getting-started.md](docs/getting-started.md)。
 
 ![管家控制台](docs/images/console.png)
@@ -24,8 +24,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 | 東西 | 怎麼確認有 | 沒有的話 |
 |---|---|---|
 | Windows 10 / 11 + PowerShell 5.1 | 開始選單找得到「Windows PowerShell」 | Windows 內建 |
-| Claude Code | 終端機打 `claude --version` 有數字 | 照 Claude Code 官網安裝 |
-| Git for Windows | 開始選單找得到「Git Bash」 | https://git-scm.com/download/win |
+| Claude Code(建議原生安裝版) | 終端機打 `claude --version` 有數字;`where claude` 看到 `claude.exe` | 照 Claude Code 官網安裝。npm 版(只有 `claude.cmd`)也能開窗,但控制台的關窗與存活偵測需要 `claude.exe` |
+| Git for Windows | 終端機打 `where git` 有結果(安裝在哪都可以,健檢會自己找 Git Bash) | https://git-scm.com/download/win |
 | Windows Terminal | 開始選單找得到「終端機」 | Microsoft Store 搜尋「Windows Terminal」 |
 | Claude 帳號 | 能登入 claude.ai | 先註冊 |
 
