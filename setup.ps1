@@ -337,7 +337,14 @@ Say "  $($skillSrc.Count) 個 skill"
 
 # 4. 專案層 settings(只在管家資料夾開的窗生效:開機提示 + 歸檔防覆蓋)
 $ps = Join-Path $Root '.claude\settings.json'
-if (Test-Path $ps) { Say '  保留(已存在):.claude\settings.json' }
+if (Test-Path $ps) {
+  # keep the file, but refresh the kit's own boot hint (the [BOOT] echo) so an update does not leave old boot steps behind
+  $tplTxt = [IO.File]::ReadAllText((Join-Path $Root 'core\templates\settings\project-settings.json'), $U8)
+  $bootRe = '"command":\s*"cmd /c echo \[BOOT\][^"]*"'
+  $cur = [IO.File]::ReadAllText($ps, $U8); $newBoot = [regex]::Match($tplTxt, $bootRe).Value; $oldBoot = [regex]::Match($cur, $bootRe).Value
+  if ($newBoot -and $oldBoot -and $oldBoot -ne $newBoot) { if (Do-It $ps 'refresh boot hint in project settings') { [IO.File]::WriteAllText($ps, $cur.Replace($oldBoot, $newBoot), $U8); Say '  更新開機提示:.claude\settings.json(其他設定保留)' } }
+  else { Say '  保留(已存在):.claude\settings.json' }
+}
 elseif (Do-It $ps 'write project settings') { [IO.File]::WriteAllText($ps, [IO.File]::ReadAllText((Join-Path $Root 'core\templates\settings\project-settings.json'), $U8).Replace('{PM_POSIX}', $RootPosix), $U8) }
 
 # 5. 使用者層 hooks + statusLine -> <設定資料夾>\settings.json(先備份、只增不刪)
