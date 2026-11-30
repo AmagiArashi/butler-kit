@@ -375,23 +375,29 @@ else {
 Save-Manifest $m
 Say ''
 if ($WhatIfPreference) { Say '預演完畢,沒有寫入任何檔案。拿掉 -WhatIf 再跑一次就會真的安裝。'; exit 0 }
-Say "完成。設定資料夾:$($BUTLER.claude_config_dir) · 管家名稱:$ManagerName · model:$Model · 自動換帳號:$AutoSwitch $SwitchAt%"
 $mgrTitle = Butler-Title $MgrName
-$launched = $false
+$summary = "設定資料夾:$($BUTLER.claude_config_dir) · 管家名稱:$ManagerName · model:$Model · 自動換帳號:$AutoSwitch $SwitchAt%"
+$launched = $false; $failed = ''
 if ($Launch) {
-  Say ''; Say '[6] 健檢'
+  Say '[6] 健檢'
   $rc = Run-Doctor; $rc | Where-Object { $_ -isnot [int] }; $code = @($rc | Where-Object { $_ -is [int] })[-1]
-  if ($code -eq 0) { & (Join-Path $Root 'core\tools\butler-manager.ps1'); $launched = $true; Say "[7] 已開「$mgrTitle」分頁與控制台" }
-  else { Say '  ⚠ 健檢有 FAIL,先不開管家;照上表說明處理,或看 docs\troubleshooting.md。' }
+  if ($code -ne 0) { $failed = '健檢有 FAIL,沒有開管家;照上表說明處理,或看 docs\troubleshooting.md。' }
+  else {
+    try { & (Join-Path $Root 'core\tools\butler-manager.ps1'); $launched = $true; Say "[7] 已開「$mgrTitle」分頁與控制台" }
+    catch { $failed = "開管家失敗:$($_.Exception.Message)" }
+  }
 }
+Say ''
+if ($failed) { Say "安裝已完成,但 -Launch 沒有成功:$failed"; Say $summary } else { Say "完成。$summary" }
 Say '下一步:'
 if (-not $launched) {
   Say "  1. 健檢:powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\setup.ps1`" -Doctor"
   Say "  2. 開管家窗 + 控制台:powershell -NoProfile -ExecutionPolicy Bypass -File `"$Root\core\tools\butler-manager.ps1`""
 }
 Say '需要你本人做的事【人工】(其他步驟可以請 Claude 代做):'
-Say "  ・新開的「$mgrTitle」分頁問「信任這個資料夾?」→ 選 Yes"
+Say "  ・「$mgrTitle」分頁會開在現有終端機視窗的分頁列(不是新視窗);它問「信任這個資料夾?」→ 選 Yes"
 Say "  ・在「$mgrTitle」分頁登入 Claude(會開瀏覽器;設定資料夾是新的時一定要登入一次)"
 Say '  ・登入後打 /boot 按 Enter;控制台出現「管家」那一列就好了'
 Say '  ・(選做)控制台底部「+ 帳號」再加一個帳號,才有帳號接力'
 Say '附屬功能:setup.ps1 -Addon slack | mascot | codex | gemini(說明見 docs\how-to\addon-*.md)'
+if ($failed) { exit 2 }
