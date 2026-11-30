@@ -3,6 +3,7 @@
 ## 未發佈
 
 ### 新增
+- **插件**:不改核心檔就能加自己的功能(控制台按鈕、上方數字、底列、卡片狀態、Slack 指令與按鈕),kit 更新不會蓋掉。放在 `personal\plugins\` 或 `butler.cfg` 的 `plugin_dirs`;`plugins=off` 全部關掉;插件出錯不影響其他功能。寫法見 `docs\reference\plugins.md`。
 - **關窗後自動註銷**:控制台「關閉」流程結束後,同時符合五項就自己刪掉 `ACTIVE_WINDOWS.md` 那一列、不叫醒管家:
   1. 視窗正常結束;
   2. 報告已歸檔;
