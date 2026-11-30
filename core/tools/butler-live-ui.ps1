@@ -148,7 +148,7 @@ $xaml = @"
  <DockPanel>
   <Border DockPanel.Dock="Top" Padding="14,5" BorderBrush="$($C.line)" BorderThickness="0,0,0,1">
    <DockPanel><StackPanel Name="TopActions" DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right"/>
-    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="$($MgrName)控制台" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/><StackPanel Name="Kpis" Orientation="Horizontal" VerticalAlignment="Center"/><TextBlock Name="Clock" Foreground="$($C.dim)" FontSize="11" VerticalAlignment="Center" Margin="12,0,0,0"/></StackPanel>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="$($MgrName)控制台" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,4,0"/><TextBlock Name="KitVer" Foreground="$($C.dim)" FontSize="11" VerticalAlignment="Center" Margin="0,2,10,0"/><StackPanel Name="Kpis" Orientation="Horizontal" VerticalAlignment="Center"/><TextBlock Name="Clock" Foreground="$($C.dim)" FontSize="11" VerticalAlignment="Center" Margin="12,0,0,0"/></StackPanel>
    </DockPanel>
   </Border>
   <Border DockPanel.Dock="Bottom" Height="28" Background="$($C.sur)" BorderBrush="$($C.line)" BorderThickness="0,1,0,0" ToolTip="📡 即時送達；其餘留言於下一句帶入。留言不構成授權。">
@@ -332,7 +332,7 @@ function SessionCard($session, $ext = $null) {
   $edge = EdgeOf $session
   $body = VStack; $body.Margin = [Windows.Thickness]::new(12, 8, 12, 8)
   $card = Shell $edge $C.sur 4 $body; $card.Margin = [Windows.Thickness]::new(0,0,0,6)
-  $card.ToolTip = "$($session.task) · $($session.sid) · 點卡片本體 = 停靠進舞台"
+  $card.ToolTip = "$($session.task) · $($session.sid) · 點卡片本體 = 停靠進舞台$(if ($session.why) { "`n判斷依據:`n$($session.why)" })"
   $head = New-Object Windows.Controls.DockPanel
   $ageText = TB $(if ($session.waitMin -gt 0) { "已等 $(Age $session.stateAt)" } else { (Age $session.stateAt) }) 12 $C.dim $false $false; [Windows.Controls.DockPanel]::SetDock($ageText, 'Right'); $ageText.VerticalAlignment = 'Center'; [void]$head.Children.Add($ageText)
   $tl = HStack; $tl.VerticalAlignment = 'Center'
@@ -436,7 +436,7 @@ function SessionRow($session, $ext = $null) {
   $txt = $what; if ($ext) { $txt = "$($ext.text) · $($ext.dueText)" } elseif (-not $txt) { $txt = ($sl[0] -replace '^\S+\s*', '') }
   $t = TB $txt 12.5 $C.dim $false $false; $t.VerticalAlignment = 'Center'; [void]$dp.Children.Add($t)
   $row = Shell (EdgeOf $session) 'Transparent' 3 $dp; $row.Margin = [Windows.Thickness]::new(0, 0, 0, 2)
-  $row.ToolTip = "$($session.task) · $($sl[0])`n$what`n$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · 心跳 $(Clock $session.updated)`n點這一列 = 停靠"
+  $row.ToolTip = "$($session.task) · $($sl[0])`n$what`n$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · 心跳 $(Clock $session.updated)$(if ($session.why) { "`n判斷依據:$($session.why)" })`n點這一列 = 停靠"
   $row.Add_MouseLeftButtonUp({ param($sender, $eventArgs)
     $eventArgs.Handled = $true
     try { MarkSeen $session.sid; if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $session.task } else { FocusTask $session.task }; UpdateStageLabels }
@@ -955,7 +955,7 @@ function LimitWatch($m) {
     $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
     $hist = @($script:LimitSent[$s.sid] | Where-Object { $_ -and ($now - $_) -lt 3600 }); if ($hist.Count -ge 3) { continue }
     $script:LimitSent[$s.sid] = $hist + $now
-    CloseNote $s.sid "[控制台自動訊息,不是 user 輸入] 本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。"
+    CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。"
     $sent++
   }
   if ($sent) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note -> $((($stopped | ForEach-Object { $_.task }) -join ',')) (on $label)`r`n") } catch {}; Flash "已通知 $sent 個因上限停下的視窗接續(帳號 $label)。" }
@@ -1425,6 +1425,7 @@ function Render {
 [void]$win.FindName('StageActions').Children.Add((Btn '取消停靠' { if (Get-Command Stage-Undock -ErrorAction SilentlyContinue) { Stage-Undock }; UpdateStageLabels }.GetNewClosure()))
 [void]$win.FindName('StageActions').Children.Add((Btn '下一個等你的窗 →' { if (Get-Command Stage-Next -ErrorAction SilentlyContinue) { Stage-Next }; UpdateStageLabels }.GetNewClosure() $true))
 if (Test-Path "$PSScriptRoot\butler-live-stage.ps1") { . "$PSScriptRoot\butler-live-stage.ps1"; if (Get-Command Stage-Init -ErrorAction SilentlyContinue) { Stage-Init $win $Stage } }
+if (Test-Path "$PSScriptRoot\butler-live-wake.ps1") { . "$PSScriptRoot\butler-live-wake.ps1" }   # wake the manager when a new report / request shows up
 if (Test-Path "$PSScriptRoot\butler-live-dereg.ps1") { . "$PSScriptRoot\butler-live-dereg.ps1" }   # close flow: deregister by itself when every check passes
 if (Test-Path "$PSScriptRoot\butler-live-alerts.ps1") { . "$PSScriptRoot\butler-live-alerts.ps1" }   # toast de-dup, single taskbar flash, overlay badge
 if (Test-Path "$PM\addons\slack\butler-live-slack.ps1") { . "$PM\addons\slack\butler-live-slack.ps1"; try { Slack-EnsureCfg; $script:SlackBtn = Btn (Slack-BtnText) { Slack-Toggle }.GetNewClosure(); $script:SlackBtn.ToolTip = '推手機(Slack 私訊):打開後紅色件立刻推、黃色件等滿 20 分推;設定在 coordination\live\slack.cfg'; [void]$win.FindName('TopActions').Children.Insert(0, $script:SlackBtn); $script:ListenBtn = Btn (Listen-BtnText) { Listen-Toggle }.GetNewClosure(); $script:ListenBtn.ToolTip = 'Slack 傳話(緊急停止):關掉後 Slack 上的回覆不會再送進任何視窗'; [void]$win.FindName('TopActions').Children.Insert(1, $script:ListenBtn); $script:ApproveBtn = Btn (Approve-BtnText) { Approve-Toggle }.GetNewClosure(); $script:ApproveBtn.ToolTip = 'Slack 核准(階段 1):開啟前會先顯示風險說明;只能在這裡開,Slack 上只能關'; [void]$win.FindName('TopActions').Children.Insert(2, $script:ApproveBtn) } catch {} }   # Slack phase 1 (manual switch)
@@ -1434,6 +1435,15 @@ foreach ($bpf in (Get-ButlerPluginFiles 'ui.ps1' $PM)) { try { . $bpf } catch { 
 $script:BPStatus = @{}; $script:BPExtIcon = @{}
 foreach ($bp in @($script:BPUi)) { if ($bp.status -is [hashtable]) { foreach ($k in $bp.status.Keys) { $script:BPStatus[[string]$k] = $bp.status[$k] } }; if ($bp.extIcons -is [hashtable]) { foreach ($k in $bp.extIcons.Keys) { $script:BPExtIcon[[string]$k] = [string]$bp.extIcons[$k] } } }
 [void](Invoke-ButlerHook $script:BPUi 'init' @($win))
+# version next to the title: kit VERSION, plus each plugin pack that ships a VERSION file (see Get-ButlerPluginPacks)
+try {
+  $kvT = $win.FindName('KitVer'); $kv = ''; try { $kv = ([IO.File]::ReadAllText("$PM\VERSION")).Trim() } catch {}
+  $packs = @(Get-ButlerPluginPacks $PM)
+  $kvT.Text = $(if ($kv) { "v$kv" } else { '' }) + (($packs | Where-Object { $_.version } | ForEach-Object { " + $($_.name) $($_.version)" }) -join '')
+  $tip = "butler-kit $(if ($kv) { "v$kv" } else { '(沒有 VERSION 檔)' })"
+  if ($packs.Count) { $tip += "`n插件:" + (($packs | ForEach-Object { "`n  $($_.name) $(if ($_.version) { $_.version } else { '(沒有 VERSION 檔)' }) · $($_.plugins -join '、') · $($_.dir)" }) -join '') }
+  $kvT.ToolTip = $tip
+} catch {}
 # A2: reminder pass on every new model — red = toast once + flash once per event key; yellow = toast once per wait start; overlay = 等你 count
 function AlertPass($m) {
   if (-not (Get-Command Alert-Red -ErrorAction SilentlyContinue)) { return }
@@ -1589,6 +1599,7 @@ function Tick {
       try { if (Get-Command SlackPass -ErrorAction SilentlyContinue) { SlackPass $m } } catch { Flash "slack: $($_.Exception.Message)" $true }
       try { if (Get-Command BoardPass -ErrorAction SilentlyContinue) { BoardPass $m } } catch { Flash "board: $($_.Exception.Message)" $true }
       [void](Invoke-ButlerHook $script:BPUi 'tick' @($m))   # plugins: once per new model (errors go to the 插件錯誤 segment)
+      try { if (Get-Command WakePass -ErrorAction SilentlyContinue) { WakePass $m } } catch { Flash "wake: $($_.Exception.Message)" $true }
       try { if (Get-Command DeregPass -ErrorAction SilentlyContinue) { DeregPass $m } } catch { Flash "dereg: $($_.Exception.Message)" $true }
       try { AutoGone $m } catch { Flash "autogone: $($_.Exception.Message)" $true }
   try { UsageSnap } catch {}

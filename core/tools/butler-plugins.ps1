@@ -49,6 +49,30 @@ function Get-ButlerPluginFiles([string]$file, [string]$root) {
   return $out
 }
 
+# Plugin packs for the version label: one entry per folder that holds plugins (personal\plugins, each plugin_dirs path).
+# A pack's version is the first line of a VERSION file in that folder or its parent (a repository that keeps its plugins
+# in <repo>\plugins\ puts VERSION at the repository root). name = that repository / folder name.
+function Get-ButlerPluginPacks([string]$root) {
+  $out = @(); $cfg = Get-ButlerPluginCfg $root
+  if ($cfg.plugins -eq 'off') { return $out }
+  $roots = @(Join-Path $root 'personal\plugins') + @(([string]$cfg.plugin_dirs).Split(';') | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Trim()) } | Where-Object { $_ })
+  foreach ($r in $roots) {
+    if (-not [IO.Directory]::Exists($r)) { continue }
+    $names = @(); foreach ($f in @('data.ps1', 'ui.ps1', 'listen.ps1')) { foreach ($p in (Get-ButlerPluginFilesIn $r $f)) { $names += [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($p)) } }
+    $names = @($names | Sort-Object -Unique); if (-not $names.Count) { continue }
+    $ver = ''; $nm = [IO.Path]::GetFileName($r.TrimEnd('\'))
+    foreach ($vd in @($r, [IO.Path]::GetDirectoryName($r.TrimEnd('\')))) {
+      if ($vd -and [IO.File]::Exists((Join-Path $vd 'VERSION'))) { try { $ver = ([IO.File]::ReadAllLines((Join-Path $vd 'VERSION'))[0]).Trim(); $nm = [IO.Path]::GetFileName($vd.TrimEnd('\')) } catch {}; break }
+    }
+    $out += [pscustomobject]@{ name = $nm; version = $ver; dir = $r; plugins = $names }
+  }
+  return $out
+}
+function Get-ButlerPluginFilesIn([string]$r, [string]$file) {   # same folder rules as Get-ButlerPluginFiles, for one root
+  $dirs = @(); if ([IO.File]::Exists((Join-Path $r $file))) { $dirs = @($r) } else { $dirs = @([IO.Directory]::GetDirectories($r) | Sort-Object) }
+  return @($dirs | Where-Object { -not ([IO.Path]::GetFileName($_).StartsWith('_') -or [IO.Path]::GetFileName($_).StartsWith('.')) -and [IO.File]::Exists((Join-Path $_ $file)) } | ForEach-Object { Join-Path $_ $file })
+}
+
 function Set-ButlerPluginError($name, $err) {
   $n = [string]$name; if ($n -match '[\\/]') { $n = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($n)) }
   $msg = $(if ($err -is [Management.Automation.ErrorRecord]) { "$($err.Exception.Message) @ L$($err.InvocationInfo.ScriptLineNumber)" } else { [string]$err })
