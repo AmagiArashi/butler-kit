@@ -153,7 +153,7 @@ class NoteWatcher
         }
         catch { return false; }
 
-        var sb = new StringBuilder(); int n = 0; string first = "";
+        var sb = new StringBuilder(); int n = 0, nUser = 0, nSys = 0; string first = "";
         foreach (var raw in lines)
         {
             string l = raw.TrimEnd('\r'); if (l.Length == 0) continue;
@@ -171,10 +171,14 @@ class NoteWatcher
                 continue;
             }
             if (n == 0) first = text;
-            sb.Append("[PM 控制台留言 · user 於 ").Append(when).Append(" 留]:").Append(text).Append('\n'); n++;
+            // "!sys:<text>": written by the console itself (wake-up, auto-continue ...), not by the user
+            if (text.StartsWith("!sys:")) { sb.Append("[控制台自動訊息 · ").Append(when).Append("]:").Append(text.Substring(5)).Append('\n'); nSys++; }
+            else { sb.Append("[PM 控制台留言 · user 於 ").Append(when).Append(" 留]:").Append(text).Append('\n'); nUser++; }
+            n++;
         }
         if (n == 0) return !lastSendFailed;
-        sb.Append("(以上 ").Append(n).Append(" 則留言來自 user 在管家控制台按下的按鈕或輸入,由本窗的 note watcher 即時送達,視同 user 在本窗的口頭指示;但不構成 push、gitlink bump、刪檔或對外動作的授權。)");
+        if (nUser > 0) sb.Append("(以上標「user 於」的 ").Append(nUser).Append(" 則留言來自 user 在管家控制台按下的按鈕或輸入,由本窗的 note watcher 即時送達,視同 user 在本窗的口頭指示;但不構成 push、gitlink bump、刪檔或對外動作的授權。)");
+        if (nSys > 0) sb.Append("(以上標「控制台自動訊息」的 ").Append(nSys).Append(" 則是控制台自動送出的,不是 user 的指示,不構成任何授權。)");
 
         if (Send(sb.ToString()))
         {

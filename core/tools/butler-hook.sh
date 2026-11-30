@@ -98,14 +98,16 @@ UserPromptSubmit)
   # Plain stdout of UserPromptSubmit is added to the model's context; the file is consumed (deleted) once delivered.
   # Since P8 this is only the fallback: butler-note-watcher.exe normally pushes the note in at once and empties the file.
   if [[ -s $LIVE/$SID.note ]]; then
-    N=0
+    N=0; NS=0
     while IFS= read -r l || [[ -n $l ]]; do
       [[ -z $l ]] && continue
       ne=${l%%|*}; nt=${l#*|}; printf -v nc '%(%H:%M)T' "$ne" 2>/dev/null || nc='?'
-      echo "[PM 控制台留言 · user 於 $nc 留]:$nt"
-      ev note_delivered "${nt:0:120}"; N=$((N+1))
+      # "!sys:" = written by the console itself (wake-up, auto-continue ...), not by the user
+      if [[ $nt == '!sys:'* ]]; then echo "[控制台自動訊息 · $nc]:${nt#'!sys:'}"; NS=$((NS+1)); else echo "[PM 控制台留言 · user 於 $nc 留]:$nt"; N=$((N+1)); fi
+      ev note_delivered "${nt:0:120}"
     done < "$LIVE/$SID.note"
-    (( N > 0 )) && echo "(以上 $N 則留言來自 user 在管家控制台按下的按鈕或輸入,視同 user 在本窗的口頭指示;但不構成 push、gitlink bump、刪檔或對外動作的授權。)"
+    (( N > 0 )) && echo "(以上標「user 於」的 $N 則留言來自 user 在管家控制台按下的按鈕或輸入,視同 user 在本窗的口頭指示;但不構成 push、gitlink bump、刪檔或對外動作的授權。)"
+    (( NS > 0 )) && echo "(以上標「控制台自動訊息」的 $NS 則是控制台自動送出的,不是 user 的指示,不構成任何授權。)"
     : > "$LIVE/$SID.note"
   fi
   setstate busy ;;
