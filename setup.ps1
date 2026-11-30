@@ -404,6 +404,7 @@ Say '需要你本人做的事【人工】(其他步驟可以請 Claude 代做):'
 Say "  ・「$mgrTitle」分頁會開在現有終端機視窗的分頁列(不是新視窗);它問「信任這個資料夾?」→ 選 Yes"
 Say "  ・在「$mgrTitle」分頁登入 Claude(會開瀏覽器;設定資料夾是新的時一定要登入一次)"
 Say '  ・登入後打 /boot 按 Enter;控制台出現「管家」那一列就好了'
-Say '  ・(選做)控制台底部「+ 帳號」再加一個帳號,才有帳號接力'
-Say '附屬功能:setup.ps1 -Addon slack | mascot | codex | gemini(說明見 docs\how-to\addon-*.md)'
+Say '  ・(選做)加帳號:控制台底部「+ 帳號」→「開登入視窗」→ 在新視窗登入 → 輸入 /exit(視窗會自己關)→ 回控制台按「登入完成,匯入」;底部多一格帳號才算加好'
+Say '附屬功能:setup.ps1 -Addon slack | mascot | codex | gemini(說明見 docs\how-to\addon-*.md);不會自動打開,要用才裝'
+if (Get-Command codex -ErrorAction SilentlyContinue) { Say '  ・偵測到這台電腦有 Codex CLI:要讓工作窗用 Codex,請跑 setup.ps1 -Addon codex,再照它印的指令執行一次 claude mcp add codex(說明見 docs\how-to\addon-codex.md)' }
 if ($failed) { exit 2 }
