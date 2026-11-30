@@ -141,12 +141,17 @@ PreToolUse)
   jstr tool_name TN
   # the command text itself (JSON string with \" and \\ escapes kept); jstr stops at the first quote
   CMDTXT=''; cre='"command":"(([^"\\]|\\.)*)"'; [[ $IN =~ $cre ]] && CMDTXT=${BASH_REMATCH[1]}
+  # Irreversible-command pattern, matched at a command position only. Git global options may sit between "git" and the
+  # subcommand (git -C <dir> branch -D, git -c k=v push, git --git-dir=<d> push); values may be bare, 'single' or \"double\" quoted.
+  SQ="'"; GV='(\\"([^\\]|\\[^"])*\\"|'$SQ'[^'$SQ']*'$SQ'|[^ ;&|]+)'
+  GO='( +(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) +'$GV'| +--(git-dir|work-tree|namespace|exec-path|config-env)='$GV'| +(--no-pager|-P|-p|--paginate|--bare|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-optional-locks|--no-lazy-fetch))*'
+  G='git(\.exe)?'$GO' +'
+  IRRE='(^|[;&|({]|\\n)[[:space:]]*('$G'push|'$G'branch +([^;&|]* )?(-[dD]|--delete)|'$G'reset +--hard|'$G'clean +-[a-zA-Z]*f|'$G'checkout +-- |'$G'restore |rm +-rf|rm +-fr|Remove-Item[^|&;]*-Recurse|Remove-Item[^|&;]*-Force|('$G')?update-index[^|&;]*--cacheinfo +160000)'
   # Slack permission cards show WHAT the window wants to run. Main-window calls only (not subagents);
   # pure bash, one small file per call: <sid>.lasttool = tool / command or file / epoch / risk (high = irreversible regex below).
   if [[ $IN != *'"agent_id":"'* ]]; then
     LT_CMD=$CMDTXT; [[ -z $LT_CMD ]] && jstr file_path LT_CMD; LT_CMD=${LT_CMD:0:600}
-    LT_RISK=normal; lre='(^|[;&|({]|\\n)[[:space:]]*(git +push|git +branch +-[dD]|git +reset +--hard|git +clean +-[a-zA-Z]*f|git +checkout +-- |git +restore |rm +-rf|rm +-fr|Remove-Item[^|&;]*-Recurse|Remove-Item[^|&;]*-Force|update-index[^|&;]*--cacheinfo +160000)'
-    [[ $LT_CMD =~ $lre ]] && LT_RISK=high
+    LT_RISK=normal; [[ $LT_CMD =~ $IRRE ]] && LT_RISK=high
     printf 'tool=%s\ncmd=%s\nat=%s\nrisk=%s\n' "$TN" "$LT_CMD" "$NOW" "$LT_RISK" > "$LIVE/$SID.lasttool"
   fi
   case $TN in
@@ -162,10 +167,9 @@ PreToolUse)
       # "update-index --cacheinfo 160000" = gitlink bump without touching the work tree (method)
       # match only at a command position inside the command text, so a command that merely
       # MENTIONS "Remove-Item -Recurse" in a string / log line no longer asks. No command text found -> fall back to the whole input.
-      re='(^|[;&|({]|\\n)[[:space:]]*(git +push|git +branch +-[dD]|git +reset +--hard|git +clean +-[a-zA-Z]*f|git +checkout +-- |git +restore |rm +-rf|rm +-fr|Remove-Item[^|&;]*-Recurse|Remove-Item[^|&;]*-Force|update-index[^|&;]*--cacheinfo +160000)'
       CHK=$CMDTXT; [[ -z $CHK ]] && CHK=$IN
       safe='--dry-run|-WhatIf'
-      if [[ $CHK =~ $re ]] && ! [[ $CHK =~ $safe ]]; then
+      if [[ $CHK =~ $IRRE ]] && ! [[ $CHK =~ $safe ]]; then
         ev irreversible "$TN"
         printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[PM] 不可逆或對外動作(push / 刪分支 / reset --hard / restore / 遞迴刪除 / gitlink bump)。需 user 在本窗明確授權;「繼續 / 好 / OK」與管家 reply 都不算授權。"}}'
       fi ;;
