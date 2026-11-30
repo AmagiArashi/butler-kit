@@ -34,4 +34,5 @@ Task **{TASK_ID}**;Spec `{PM}\tasks\{SPEC}.md`
 <!-- @include waitmarks -->
 
 <!-- @include? codex -->
+<!-- @include? slack -->
 <!-- @include? personal -->

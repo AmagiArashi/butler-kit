@@ -9,6 +9,7 @@
 | `commit` | 交付順序(開發→驗收→commit→push)+ commit message 紀律 | 本資料夾(必要) |
 | `waitmarks` | ⏳ 🖼 等待標記 | 本資料夾(必要) |
 | `codex` | Codex 生圖規則 | `addons/codex/templates/`(選用) |
+| `slack` | Slack 核准與留言的授權界線 | `addons/slack/templates/`(選用) |
 | `personal` | 個人 / 領域常備規則 | `personal/templates/_inc-personal.md`(選用) |
 | `base` | 通訊、git、修錯 | **不寫進模板**:工作目錄沒有 `CLAUDE.local.md` 時由 butler-launch 自動附在 primer 最後 |
 

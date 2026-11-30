@@ -78,5 +78,5 @@
 - 🔒 **特殊帳號(protected.cfg 裡的帳號)**:`coordination/live/accounts/protected.cfg` 列名的帳號,只有 user 對該窗/該任務明說才用;管家不得發起 `butler-account -Switch <特殊帳號>` 或 `butler-launch -Account`,唯一例外是 `/resume-workers` 接回 `special-windows.cfg` 已列名的窗。條文在 `core/templates/primer/_inc-authorization.md`。
 
 ## Skills(user 可打 slash,亦接受口語同義)
-`/boot` 開機|`/resume-workers` 重開機後接回窗|`/open-worker` 開窗|`/reply-request` 回 request|`/process-reports` 收報|`/close-window` 結窗|`/sediment` 沉澱|`/status-brief` 全局狀態
+`/boot` 開機|`/resume-workers` 重開機後接回窗|`/open-worker` 開窗|`/reply-request` 回 request|`/process-reports` 收報|`/close-window` 結窗|`/sediment` 沉澱|`/status-brief` 全局狀態|`/validation-day` 驗收日
 (skill 原檔在 `core/skills/`,`setup.ps1` 會放到 `.claude/skills/`。領域 skill 放 `personal/skills/` 或 addon,不放核心。)

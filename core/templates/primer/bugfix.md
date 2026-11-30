@@ -36,4 +36,5 @@ RC(log 證據)+ 修法 + 連帶驗證 + commits(每顆附驗收方式;未 push �
 <!-- @include waitmarks -->
 
 <!-- @include? codex -->
+<!-- @include? slack -->
 <!-- @include? personal -->
