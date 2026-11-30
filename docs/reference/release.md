@@ -16,7 +16,7 @@
    ```
    git archive --format=zip --prefix=butler-kit/ -o butler-kit-v0.1.1.zip v0.1.1
    ```
-5. 產生 `.sha256`,格式是「64 位 hash、兩個空白、檔名」:
+5. 產生 `.sha256`,格式是「64 位 hash、兩個空白、檔名」(`sha256sum` 在檔名前多一個 `*` 也可以):
    ```
    sha256sum butler-kit-v0.1.1.zip > butler-kit-v0.1.1.zip.sha256
    ```

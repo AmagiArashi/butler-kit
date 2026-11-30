@@ -1,6 +1,6 @@
 # 版本紀錄
 
-## 未發佈
+## v0.1.3(2026-12-01)
 
 ### 新增
 - **插件**:不改核心檔就能加自己的功能(控制台按鈕、上方數字、底列、卡片狀態、Slack 指令與按鈕),kit 更新不會蓋掉。放在 `personal\plugins\` 或 `butler.cfg` 的 `plugin_dirs`;`plugins=off` 全部關掉;插件出錯不影響其他功能。寫法見 `docs\reference\plugins.md`。
