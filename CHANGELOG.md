@@ -1,6 +1,6 @@
 # 版本紀錄
 
-## 未發佈(v0.1.1)
+## v0.1.1(2026-11-30)
 
 ### 新增
 - 控制台的新版本提醒:一天查一次,有新版時上方出現「🆕 新版」,點一下看版本說明和更新方法;只提醒,不會自動下載或更新。git 安裝用 `git ls-remote` 查標籤,zip 安裝查 GitHub Release。`personal\butler.cfg` 的 `update_check=off` 可以關掉。
