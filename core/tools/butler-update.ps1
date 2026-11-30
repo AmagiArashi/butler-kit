@@ -24,7 +24,7 @@ $Log = Join-Path $LogDir "update-$Stamp.log"
 $R = [ordered]@{ state = 'running'; step = ''; message = ''; source = ''; from = ''; to = ''; backup = ''; log = $Log; at = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 
 function Save-Run { try { $d = Split-Path $RunF -Parent; if (-not (Test-Path $d)) { [void](New-Item -ItemType Directory -Path $d -Force) }; [IO.File]::WriteAllText("$RunF.tmp", ($R | ConvertTo-Json -Compress), $U8); Move-Item -LiteralPath "$RunF.tmp" -Destination $RunF -Force } catch {} }
-function Log([string]$s) { $line = "$((Get-Date).ToString('HH:mm:ss')) $s"; try { [IO.File]::AppendAllText($Log, $line + "`r`n", $U8) } catch {}; if ($Print) { Write-Output $line } }
+function Log([string]$s) { $line = "$((Get-Date).ToString('HH:mm:ss')) $s"; try { [IO.File]::AppendAllText($Log, $line + "`r`n", $U8) } catch {}; if ($Print) { Write-Host $line } }   # Write-Host, not Write-Output: output inside a function becomes its return value (Run-Ps returned "log lines + exit code" and every -Print update was judged failed)
 function Step([string]$s) { $R.step = $s; Save-Run; Log "== $s" }
 function Done([string]$state, [string]$msg) { $R.state = $state; $R.message = $msg; $R.at = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); Save-Run; Log "RESULT $state : $msg"; if ($Print) { [pscustomobject]$R | Format-List }; exit $(if ($state -eq 'failed') { 1 } else { 0 }) }
 function Kit-Version([string]$root) { $f = Join-Path $root 'VERSION'; if (Test-Path $f) { return ([IO.File]::ReadAllText($f)).Trim() }; return '' }
