@@ -47,7 +47,8 @@ if ($Zip) {
   if (-not $kitSetup) { Write-Output 'zip 裡找不到 butler-kit(要有 setup.ps1 與 core\tools)。'; exit 1 }
   $fw = @{}
   foreach ($k in 'ConfigDir', 'ProjectsRoot', 'Projects', 'Model', 'AutoSwitch', 'SwitchAt', 'Protected', 'ManagerName', 'Ask', 'Yes', 'NoExe', 'ForceStatusLine', 'Launch') { if ($PSBoundParameters.ContainsKey($k)) { $fw[$k] = $PSBoundParameters[$k] } }
-  if (-not $fw.ContainsKey('ProjectsRoot')) { $fw['ProjectsRoot'] = Split-Path $InstallDir -Parent }   # same default as an install in $InstallDir
+  # first install: projects default to the folder above $InstallDir; an update keeps what personal\butler.cfg already says
+  if (-not $fw.ContainsKey('ProjectsRoot') -and -not (Test-Path (Join-Path $InstallDir 'personal\butler.cfg'))) { $fw['ProjectsRoot'] = Split-Path $InstallDir -Parent }
   if ($WhatIfPreference) {
     Write-Output "(預演)以下用暫存解壓版跑完整預演;正式安裝會放到 $InstallDir,路徑以那裡為準。"
     & $kitSetup.FullName @fw -WhatIf
@@ -154,7 +155,7 @@ function Run-Doctor {
   foreach ($x in 'butler-live.exe', 'butler-note-watcher.exe') { if (Test-Path (Join-Path $Root "core\tools\$x")) { Add-Row 'PASS' $x '存在' } else { Add-Row 'WARN' $x '不存在(重跑 setup.ps1;沒有 note-watcher 時留言改在下一句帶入)' } }
   $miss = @(); foreach ($p in 'TASK_BOARD.md', 'ACTIVE_WINDOWS.md', 'PENDING_DECISIONS.md', 'VALIDATION_QUEUE.md', 'INBOX.md', 'DONE_ARCHIVE.md', 'coordination\live', 'reports\inbox', 'tasks', 'personal\butler.cfg', 'personal\projects.csv', '.claude\skills') { if (-not (Test-Path (Join-Path $Root $p))) { $miss += $p } }
   if ($miss.Count) { Add-Row 'FAIL' '執行資料' "缺:$($miss -join ', ')(重跑 setup.ps1)" } else { Add-Row 'PASS' '執行資料' 'SoT、coordination、reports、tasks、personal、skills 都在' }
-  Add-Row 'INFO' '版本' "$VERSION · $(if (Test-Path (Join-Path $Root '.git')) { 'git clone 安裝(更新:git pull)' } else { 'zip 安裝(更新:setup.ps1 -Zip <新 zip>)' })"
+  Add-Row 'INFO' '版本' "$VERSION · $(if (Test-Path (Join-Path $Root '.git')) { 'git clone 安裝' } else { 'zip 安裝' })(更新:控制台按「🆕 新版」→「更新」,或看 docs\how-to\update.md)"
   Add-Row 'INFO' '設定值' "管家名稱=$MgrName · model=$($BUTLER.default_model) · 自動換帳號=$($BUTLER.auto_switch) $($BUTLER.switch_at)%"
   $rows | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Output
   if (@($rows | Where-Object { $_.結果 -eq 'FAIL' }).Count) { return 1 } else { return 0 }
@@ -295,6 +296,12 @@ $cfgTxt = @(
   '# butler-kit 個人設定(setup.ps1 產生;可以手改,改完重開控制台)',
   "manager_name=$ManagerName", "default_model=$Model", "claude_config_dir=$ConfigDir", "projects_root=$ProjectsRoot",
   "auto_switch=$AutoSwitch", "switch_at=$SwitchAt") -join "`r`n"
+# 重跑 / 更新時保留其他手改過的設定(show_codex、update_check、window_tag…),只換上面 6 個
+if (Test-Path $cfgP) {
+  $own = 'manager_name', 'default_model', 'claude_config_dir', 'projects_root', 'auto_switch', 'switch_at'
+  $keep = @([IO.File]::ReadAllLines($cfgP, $U8) | Where-Object { $_ -match '^\s*([A-Za-z_]+)\s*=' -and $own -notcontains $Matches[1] })
+  if ($keep.Count) { $cfgTxt += "`r`n" + ($keep -join "`r`n") }
+}
 if ((Test-Path $cfgP) -and (Do-It $cfgP 'backup butler.cfg')) { Copy-Item $cfgP "$cfgP.bak-$Stamp" }
 if (Do-It $cfgP 'write butler.cfg') { Ensure-Dir (Split-Path $cfgP); [IO.File]::WriteAllText($cfgP, $cfgTxt + "`r`n", $U8) }
 $csvP = Join-Path $Root 'personal\projects.csv'
@@ -369,11 +376,20 @@ elseif (-not (Test-Path $csc)) { Say "  ⚠ 找不到 $csc:控制台改用 power
 else {
   $tools = Join-Path $Root 'core\tools'
   foreach ($x in @(@{ out = 'butler-live.exe'; src = 'butler-live-launcher.cs'; extra = @() }, @{ out = 'butler-note-watcher.exe'; src = 'butler-note-watcher.cs'; extra = @('/codepage:65001') })) {
-    $o = Join-Path $tools $x.out; $s = Join-Path $tools $x.src
-    if ((Test-Path $o) -and (Get-Item $o).LastWriteTimeUtc -ge (Get-Item $s).LastWriteTimeUtc) { Say "  保留(已是最新):$($x.out)"; continue }
+    $o = Join-Path $tools $x.out; $s = Join-Path $tools $x.src; $hf = "$o.src-sha256"
+    # rebuild when the source changed (an update can bring older file times than the exe, so compare a hash, not times)
+    Get-ChildItem $tools -Filter "$($x.out).old-*" -ErrorAction SilentlyContinue | ForEach-Object { try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {} }   # left by an earlier swap; still locked = skipped
+    $sh = (Get-FileHash $s -Algorithm SHA256).Hash; $old = ''; if (Test-Path $hf) { $old = ([IO.File]::ReadAllText($hf)).Trim() }
+    if ((Test-Path $o) -and $old -eq $sh) { Say "  保留(已是最新):$($x.out)"; continue }
     if (Do-It $o "compile $($x.src)") {
-      $cargs = @('/nologo') + $x.extra + @('/target:winexe', "/out:$o", $s)
-      $r = (& $csc @cargs 2>&1 | Out-String).Trim(); if ($LASTEXITCODE -eq 0) { Say "  編好:$($x.out)" } else { Say "  ⚠ $($x.out) 編譯失敗:$r" }
+      $tmpO = "$o.new"; $cargs = @('/nologo') + $x.extra + @('/target:winexe', "/out:$tmpO", $s)
+      $r = (& $csc @cargs 2>&1 | Out-String).Trim()
+      if ($LASTEXITCODE -ne 0) { Say "  ⚠ $($x.out) 編譯失敗:$r"; continue }
+      # a running exe cannot be overwritten but can be renamed: move the old one aside, then put the new one in place
+      try {
+        if (Test-Path $o) { Move-Item $o "$o.old-$Stamp" -Force }
+        Move-Item $tmpO $o -Force; [IO.File]::WriteAllText($hf, $sh); Say "  編好:$($x.out)"
+      } catch { Say "  ⚠ $($x.out) 換新失敗:$($_.Exception.Message)" }
     }
   }
 }
