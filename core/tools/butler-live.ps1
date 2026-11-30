@@ -542,7 +542,44 @@ function Build {
   $regNoHeart = @(); foreach ($k in ($regOpen.Keys | Sort-Object)) { if (-not $liveT.ContainsKey($k) -and -not $liveT.ContainsKey(($k -replace '[A-Za-z]+$', ''))) { $regNoHeart += $k } }
   $liveNoReg = @(); foreach ($a in $active) { if ($a.task -match '^T-' -and -not $regOpen.ContainsKey($a.task) -and -not $regOpen.ContainsKey(($a.task -replace '[A-Za-z]+$', ''))) { $liveNoReg += $a.task } }
   $liveNoReg = @($liveNoReg | Sort-Object -Unique)
-  $mgr = $null; foreach ($a in ($active | Sort-Object updated -Descending)) { if ($a.task -eq $MgrName) { $mgr = $a; break } }
+  # reminders only, nothing automatic: a long-lived window (cost or days open, two levels) and an advisory-type window
+  # on Opus ("Sonnet is enough"). Thresholds: coordination/live/reminders.cfg (optional, key=value):
+  #   life1_usd=300  life1_days=7  life2_usd=500  life2_days=14  model_hint=on|off  model_hint_words=顧問|分析|...
+  # Days open = the 開窗日 column (MM-dd) of ACTIVE_WINDOWS.md. Window type = "- 型態:" in tasks/<T>-*.md, else the
+  # "## 型態:" heading of its newest primer in tmp/. Wrapped in try: a reminder bug must never break Build.
+  try {
+    $rc = @{ life1_usd = 300; life1_days = 7; life2_usd = 500; life2_days = 14; model_hint = 'on'; model_hint_words = '顧問|分析|盤點|查詢|驗證|測試|read-only' }
+    try { if ([IO.File]::Exists("$LIVE\reminders.cfg")) { foreach ($l in [IO.File]::ReadAllLines("$LIVE\reminders.cfg", [Text.Encoding]::UTF8)) { if ($l -match '^\s*(\w+)\s*=\s*(\S+)') { $rc[$Matches[1]] = $Matches[2] } } } } catch {}
+    $regDate = @{}
+    if ([IO.File]::Exists("$PM\ACTIVE_WINDOWS.md")) { foreach ($l in [IO.File]::ReadAllLines("$PM\ACTIVE_WINDOWS.md", [Text.Encoding]::UTF8)) { if ($l -match '^\|\s*(T-[A-Za-z0-9]+)\s*\|') { $tid = $Matches[1]; $cells = $l -split '\|'
+          if ($cells.Count -gt 4 -and $cells[4].Trim() -match '^(\d{2})-(\d{2})') { $d = $null; try { $d = Get-Date -Year (Get-Date).Year -Month ([int]$Matches[1]) -Day ([int]$Matches[2]) } catch {}; if ($d -and $d -gt (Get-Date).AddDays(1)) { $d = $d.AddYears(-1) }; if ($d) { $regDate[$tid] = $d.Date } } } } }
+    if (-not $script:specType) { $script:specType = @{} }
+    foreach ($a in $active) {
+      $lv = 0; $parts = @(); $days = $null
+      if ($regDate.ContainsKey([string]$a.task)) { $days = [int][math]::Floor(((Get-Date).Date - $regDate[[string]$a.task]).TotalDays) }
+      $costV = [double]$a.cost
+      if ($costV -ge [double]$rc.life2_usd -or ($null -ne $days -and $days -ge [int]$rc.life2_days)) { $lv = 2 } elseif ($costV -ge [double]$rc.life1_usd -or ($null -ne $days -and $days -ge [int]$rc.life1_days)) { $lv = 1 }
+      $lifeText = ''; if ($lv) { $parts += "`$$([math]::Round($costV))"; if ($null -ne $days) { $parts += "開窗 $days 天" }; $lifeText = "$(if ($lv -eq 2) { '🔴' } else { '🟡' }) $($parts -join ' · ') · 建議寫交接、換新窗" }
+      $mh = ''
+      if ($rc.model_hint -ne 'off' -and [string]$a.model -match 'Opus' -and [string]$a.task -match '^T-') {
+        $ty = $script:specType[[string]$a.task]
+        if (-not $ty -or ($now - $ty.at) -gt 600) {   # re-read at most every 10 min
+          $val = ''
+          try {
+            $sf = @(Files "$PM\tasks" "$($a.task)-*.md") | Select-Object -First 1
+            if ($sf) { foreach ($l in [IO.File]::ReadLines($sf, [Text.Encoding]::UTF8)) { if ($l -match '^\s*-\s*型態\s*[:：]\s*(.+)$') { $val = $Matches[1]; break } } }
+            if (-not $val) { $pf = @(Files "$PM\tmp" "primer-$($a.task)*.md" | Sort-Object { [IO.File]::GetLastWriteTime($_) }) | Select-Object -Last 1; if ($pf) { foreach ($l in [IO.File]::ReadLines($pf, [Text.Encoding]::UTF8)) { if ($l -match '^##\s*型態\s*[:：]\s*(.+)$') { $val = $Matches[1]; break } } } }
+          } catch {}
+          $ty = @{ at = $now; val = $val }; $script:specType[[string]$a.task] = $ty
+        }
+        if ($ty.val -and $ty.val -match [string]$rc.model_hint_words) { $mh = "💡 型態「$(if ($ty.val.Length -gt 14) { $ty.val.Substring(0, 14) + '…' } else { $ty.val })」用 Opus;可改 Sonnet 省額度" }
+      }
+      $a | Add-Member -NotePropertyName lifeLevel -NotePropertyValue $lv -Force
+      $a | Add-Member -NotePropertyName lifeText -NotePropertyValue $lifeText -Force
+      $a | Add-Member -NotePropertyName modelHint -NotePropertyValue $mh -Force
+    }
+  } catch {}
+  $mgr = $null; foreach ($a in($active | Sort-Object updated -Descending)) { if ($a.task -eq $MgrName) { $mgr = $a; break } }
   $notesPending = 0; foreach ($a in $active) { $notesPending += $a.notes.Count }
 
   # ---- alerts (only shown when non-empty); $alertRows is the plain model used by the WPF UI ----

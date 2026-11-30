@@ -348,6 +348,11 @@ function SessionCard($session, $ext = $null) {
   $message = TB $what 13.5 $C.fg; $message.MaxHeight = 42; $message.ClipToBounds = $true; $message.LineHeight = 21; $message.Margin = [Windows.Thickness]::new(0, 0, 0, 3); [void]$body.Children.Add($message)
   $delivery = '下一句帶入'; if ($session.watcher -eq 'live') { $delivery = '📡 即時' }; if ($session.notes.Count) { $delivery += " · 留言 $($session.notes.Count) 待帶入" }
   [void]$body.Children.Add((TB "$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · $delivery · 心跳 $(Clock $session.updated)" 11.5 $C.dim $false $false))
+  # reminders only: long-lived window (yellow / red) and Opus on an advisory-type window (butler-live.ps1 Build)
+  try {
+    if ($session.lifeText) { $lt = TB $session.lifeText 11.5 $(if ($session.lifeLevel -ge 2) { $C.crit } else { $C.warn }) $false $false; $lt.ToolTip = '只是提醒:長時間或高費用的窗,每次叫醒都要重讀很長的對話。建議請它寫 HANDOVER,再開新窗接手。門檻在 coordination\live\reminders.cfg'; [void]$body.Children.Add($lt) }
+    if ($session.modelHint) { $mt = TB $session.modelHint 11.5 $C.dim $false $false; $mt.ToolTip = '只是提醒:依任務單或 primer 的「型態」判斷。要不要換 model 由你決定(reminders.cfg 寫 model_hint=off 可關)'; [void]$body.Children.Add($mt) }
+  } catch {}
   $ps = $null; try { $ps = PreviewStrip $session } catch { $ps = $null }; if ($ps) { [void]$body.Children.Add($ps) }   # 圖片預覽縮圖列
   # RUNTIME_RULES §5: close readiness / countdown / cancel
   $ci = $null; if ($script:Model -and $script:Model.close) { $ci = $script:Model.close | Where-Object { $_.task -eq $session.task } | Select-Object -First 1 }
@@ -1474,7 +1479,7 @@ function MouseHeld { try { return ([Windows.Input.Mouse]::LeftButton -eq [Window
 function RenderSig($m) {
   $parts = @([int]((NowEpoch) / 300), $m.wait.Count, $m.perm, $m.inbox, $m.pendOpen, $m.valOpen, $m.reqs, $m.unread.Count, $m.alerts.Count, $m.gone.Count, $m.regDiff, $m.rl5, $m.rl7, $m.rl5Reset, $m.rl7Reset, [int]$m.costSum, $m.schedule.Count, $m.envAt, $script:StageTask, $script:TabPick, "acct|$((ActiveAcct).key)|$((AcctSlots).Count)", $(if ($m.codex) { "$($m.codex.p5)|$($m.codex.p7)|$($m.codex.at)" } else { 'nocodex' }))
   foreach ($ci in $m.close) { $parts += "close|$($ci.task)|$($ci.reviewed)|$($ci.missing -join ',')|$($ci.gaps -join ',')|$($ci.cdAt)|$($ci.cancelled)|$($ci.closing)|$($ci.mcpRecent)|$(if ($ci.manual) { $ci.manual.stage } else { '' })|$($ci.reports.processed.Count)" }
-  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)" }
+  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)" }
   $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
   $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
   $parts += "plug|" + ((@(Invoke-ButlerHook $script:BPUi 'sig' @($m)) | ForEach-Object { "$($_.name)=$($_.value)" }) -join ',') + "|err|$(@($m.pluginErr.Keys) -join ',')|$(@($script:BPErr.Keys) -join ',')"   # plugin state changes must re-render
