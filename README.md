@@ -6,11 +6,14 @@
 - **帳號接力**:一個帳號額度用完,自動換到下一個,視窗接著做。
 
 ## 快速開始
-**推薦:請 Claude 幫你裝。** 在空資料夾開 `claude`,貼上 [開始使用](docs/getting-started.md#讓-claude-幫你裝推薦) 裡的整段安裝指令,其餘它會做;只有登入、按允許這幾件事要你本人來。
+1. 到 [Releases](https://github.com/AmagiArashi/butler-kit/releases/latest) 下載最新的 `butler-kit-v<版本>.zip`。
+2. **推薦:請 Claude 幫你裝。** 在空資料夾開 `claude`,貼上 [開始使用](docs/getting-started.md#讓-claude-幫你裝推薦) 裡的整段安裝指令,其餘它會做;只有登入、按允許這幾件事要你本人來。
 
-**自己裝**(有 git 時):
+**自己裝**:`powershell -NoProfile -ExecutionPolicy Bypass -File <解壓出來的 setup.ps1> -Zip <zip 路徑> -Ask`,它會放到 `C:\work\butler-kit` 再安裝。
+
+**用 git(可選)**:想用 git 管理版本的話,不必另外申請權限,直接 clone:
 ```
-git clone <butler-kit 的網址> C:\work\butler-kit
+git clone https://github.com/AmagiArashi/butler-kit.git C:\work\butler-kit
 ```
 ```
 cd C:\work\butler-kit
@@ -18,7 +21,6 @@ cd C:\work\butler-kit
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 ```
-只有 zip:`powershell -NoProfile -ExecutionPolicy Bypass -File <解壓出來的 setup.ps1> -Zip <zip 路徑> -Ask`,它會放到 `C:\work\butler-kit` 再安裝。
 詳細步驟看 [docs/getting-started.md](docs/getting-started.md)。
 
 ![管家控制台](docs/images/console.png)
@@ -53,6 +55,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 
 ## 回報問題
 到本 repo 的 GitHub「Issues」頁開一則,附上 `setup.ps1 -Doctor` 的表格(先遮掉路徑裡的使用者名稱)。
+
+## 授權
+[MIT](LICENSE)。可以自由使用、修改、再散布;軟體照現況提供,不附任何保證。
 
 ## 給維護者
 要 commit 回這個 repo,先在 clone 裡設定:

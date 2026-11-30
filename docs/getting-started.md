@@ -6,7 +6,7 @@
 **開始前**
 - [ ] 已裝 Claude Code、Git for Windows、Windows Terminal(怎麼確認見 [README 的需求表](../README.md#需求))
 - [ ] 有一個能登入的 Claude 帳號
-- [ ] 拿到 butler-kit:zip 檔(例 `butler-kit-v0.1.0.zip`),或 git 網址
+- [ ] 從 [Releases](https://github.com/AmagiArashi/butler-kit/releases/latest) 下載 zip(例 `butler-kit-v0.1.0.zip`);想用 git 也可以,網址是 `https://github.com/AmagiArashi/butler-kit.git`,不必另外申請權限
 
 **大約需要**:10 分鐘
 
@@ -66,7 +66,7 @@
 1. 把 butler-kit 放到 `C:\work\butler-kit`,兩種方式選一種:
    a. 有 git:在「終端機」執行
       ```
-      git clone <butler-kit 的網址> C:\work\butler-kit
+      git clone https://github.com/AmagiArashi/butler-kit.git C:\work\butler-kit
       ```
    b. 拿到 zip:在檔案總管對 zip 按右鍵 →「解壓縮全部」→ 目的地**改成 `C:\work`**(不要用預設的 `…\butler-kit-v0.1.0`,否則會多一層資料夾)。
    **做到了**:`C:\work\butler-kit` 裡看得到 `setup.ps1`。

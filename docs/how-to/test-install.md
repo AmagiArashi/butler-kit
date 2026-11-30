@@ -10,7 +10,7 @@
 ## 步驟
 1. 在「終端機」,下載到試裝的位置:
    ```
-   git clone <butler-kit 的網址> C:\Users\<你>\butler-kit-test\butler-kit
+   git clone https://github.com/AmagiArashi/butler-kit.git C:\Users\<你>\butler-kit-test\butler-kit
    ```
    **做到了**:那個資料夾裡看得到 `setup.ps1`。
 2. 在「終端機」,走進去:
