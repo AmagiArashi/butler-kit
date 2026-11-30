@@ -1026,7 +1026,7 @@ function AcctAddImport {
   $names = @([regex]::Matches($out, 'imported: (\S+)') | ForEach-Object { $_.Groups[1].Value })
   $prot = @([regex]::Matches($out, 'protected: (\S+)') | ForEach-Object { $_.Groups[1].Value }); $pt = ''; if ($prot.Count) { $pt = " 已設為特殊帳號:$($prot -join '、')。" }
   # butler-account.ps1 now deletes the scratch login folder it dealt with; "kept <dir>: ...still open" = the login terminal is open
-  $tail = ''; if ($out -match 'kept \S+: its login terminal is still open') { $tail = ' 登入用的終端機還開著,暫存登入資料夾先保留;關掉它後下次匯入會自動清掉。' } elseif ($out -match 'cleaned ') { $tail = ' 暫存的登入資料夾已刪除。' }
+  $tail = ''; if ($out -match 'kept \S+: its login terminal is still open') { $tail = ' ⚠ 登入用的終端機還開著,暫存登入資料(含登入檔)還留著:請關掉那個視窗,再按一次「登入完成,匯入」,就會立刻刪掉。' } elseif ($out -match 'cleaned ') { $tail = ' 暫存的登入資料夾已刪除。' }
   if ($names.Count) { Flash "已新增帳號:$($names -join '、')。底部會多出它的用量格,點一下即可切換。$pt$tail" }
   elseif ($out -match 'not logged in yet') { Flash '還沒有偵測到完成的登入:請先在登入視窗完成登入並 /exit,再按一次匯入。' $true }
   elseif ($out -match 'already newer') { Flash "沒有新的帳號:登入的是已經存在的帳號(存檔已是最新)。$pt$tail" $true }
@@ -1044,7 +1044,7 @@ function AcctAddPopup {
   $st.s.ToolTip = "名單在 coordination\live\accounts\protected.cfg。`n只讓單一任務窗用它:butler-account.ps1 -SpecialLogin <名> 登入一次,再由你自己 butler-launch.ps1 -Account <名> 開窗。"
   $kinds = HStack; $kinds.Margin = [Windows.Thickness]::new(10, 6, 0, 0); [void]$kinds.Children.Add($st.n); [void]$kinds.Children.Add($st.s); [void]$root.Children.Add($kinds)
   [void]$root.Children.Add((M (TB '   登入窗標題會標 [SPECIAL];只有這次登入的帳號會設為特殊帳號。' 12 $C.dim) 0 4 0 0))
-  [void]$root.Children.Add((M (TB '2. 在新終端機登入 → 看到對話畫面輸入 /exit → 按「登入完成,匯入」(暫存登入資料自動刪除)' 12.5 $C.dim) 0 8 0 0))
+  [void]$root.Children.Add((M (TB '2. 在新終端機登入 → 看到對話畫面輸入 /exit(登入視窗會自己關掉)→ 回這裡按「登入完成,匯入」;匯入後暫存登入資料會刪除' 12.5 $C.dim) 0 8 0 0))
   [void]$root.Children.Add((M (TB '🔒 特殊帳號:自動切換不會選,手動切換要再確認;只有你對某窗明說才會用。' 12 $C.warn) 0 10 0 0))
   $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
   [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '開登入視窗' { AcctAddLogin $st.prot }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '登入完成,匯入' { AcctAddImport; $p.Close() }.GetNewClosure() $true 12))

@@ -134,8 +134,8 @@ if ($Login) {
   Clean-StaleLogins
   $d = Join-Path $VAULT "_login\$Login"; [void][IO.Directory]::CreateDirectory($d)
   $tag = ''; if ($Protect) { [IO.File]::WriteAllText((Join-Path $d '.butler-protect'), ''); $tag = ' [SPECIAL]' }   # read by -Import
-  $cmd = "`$env:CLAUDE_CONFIG_DIR='$d'; `$Host.UI.RawUI.WindowTitle='Claude login: $Login$tag'; Write-Host 'Log in the account for slot [$Login], then type /exit and close this window.' -ForegroundColor Yellow; claude"
-  Start-Process powershell -ArgumentList '-NoProfile', '-NoExit', '-Command', $cmd -WorkingDirectory $d
+  $cmd = "`$env:CLAUDE_CONFIG_DIR='$d'; `$Host.UI.RawUI.WindowTitle='Claude login: $Login$tag'; Write-Host 'Log in the account for slot [$Login], then type /exit: this window closes by itself.' -ForegroundColor Yellow; claude"
+  Start-Process powershell -ArgumentList '-NoProfile', '-Command', $cmd -WorkingDirectory $d   # no -NoExit: the window (and its hold on the folder) ends with claude
   "opened a login window for [$Login]$tag; after logging in and /exit, run: butler-account.ps1 -Import"; exit 0
 }
 
