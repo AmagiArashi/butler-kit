@@ -1468,10 +1468,12 @@ function RenderSig($m) {
 function UsageSnap { $n = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:UsageSnapAt -and ($n - $script:UsageSnapAt) -lt 300) { return }; $script:UsageSnapAt = $n; Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-usage.ps1",'-Json' }
 # new-version notice: butler-update-check.ps1 runs hidden at most once a day (and again after the kit itself was updated) and
 # writes coordination\live\update-check.json; this only reads that file once a minute. It never downloads or installs anything.
-$UPDF = "$LIVE\update-check.json"; $script:Upd = $null; $script:UpdLookAt = 0; $script:UpdSpawnAt = 0
+$UPDF = "$LIVE\update-check.json"; $script:Upd = $null; $script:UpdLookAt = 0; $script:UpdSpawnAt = 0; $script:UpdRunLook = 0
 function KitVersion { try { $f = "$PM\VERSION"; if ([IO.File]::Exists($f)) { return [IO.File]::ReadAllText($f).Trim() } } catch {}; return '' }
 function UpdateTick {
-  $n = NowEpoch; if ($n -lt $script:UpdLookAt) { return }; $script:UpdLookAt = $n + 60
+  $n = NowEpoch
+  if ($script:UpdRunning) { if ($n -ge $script:UpdRunLook) { $script:UpdRunLook = $n + 2; UpdateRunTick }; return }
+  if ($n -lt $script:UpdLookAt) { return }; $script:UpdLookAt = $n + 60
   if ($BUTLER.update_check -eq 'off') { if ($script:Upd) { $script:Upd = $null; ForceRender }; return }
   $j = $null; try { if ([IO.File]::Exists($UPDF)) { $j = [IO.File]::ReadAllText($UPDF, $U8) | ConvertFrom-Json } } catch {}
   $old = $(if ($script:Upd) { "$($script:Upd.latest)|$($script:Upd.newer)" } else { '' }); $script:Upd = $j
@@ -1484,17 +1486,65 @@ function UpdatePopup {
   $pp = Popup "butler-kit 新版 v$($u.latest)" 560; $p = $pp.win; $root = $pp.root
   [void]$root.Children.Add((TB "目前 v$($u.current) → 最新 v$($u.latest)" 15 $C.fg $true))
   $how = $(if ($u.source -eq 'git') { "怎麼更新:在$($MgrName)窗說「更新管家工具」。$($MgrName)會先列出這次的變更,你說可以才會更新。" } else { '怎麼更新:下載新版 zip,再跑 setup.ps1 -Zip <新 zip 的路徑>(說明見 docs\how-to\update.md)。' })
-  [void]$root.Children.Add((M (TB $how 13 $C.fg) 0 8 0 0))
+  if ($BUTLER.update_install -eq 'off') { [void]$root.Children.Add((M (TB $how 13 $C.fg) 0 8 0 0)) }
   if ($u.notes) {
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.MaxHeight = 260; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
     $sv.Content = (TB ([string]$u.notes) 12.5 $C.dim); [void]$root.Children.Add($sv)
   }
-  [void]$root.Children.Add((M (TB '這只是提醒,不會自動下載或更新。不想再收到:在 personal\butler.cfg 加一行 update_check=off。' 12 $C.dim) 0 10 0 0))
+  $can = ($BUTLER.update_install -ne 'off')
+  if ($can) {
+    $what = $(if ($u.source -eq 'git') { '按「更新」會:確認核心檔沒有被改過 → git pull --ff-only → 重新安裝 → 健檢。' } else { '按「更新」會:從版本頁下載 zip → 核對 SHA256 與版本號 → 備份會被覆蓋的舊檔到 tmp\update-backup\ → 放入新檔 → 重新安裝 → 健檢。' })
+    [void]$root.Children.Add((M (TB "$what 你的 personal\、任務資料、帳號都不會動;任何一步失敗就不改,或自動還原。工作窗可以開著,更新完會問你要不要重開控制台。想手動更新:看 docs\how-to\update.md。" 12.5 $C.dim) 0 10 0 0))
+  }
+  [void]$root.Children.Add((M (TB '不會自己更新,一定要你按。不想再收到提醒:在 personal\butler.cfg 加一行 update_check=off。' 12 $C.dim) 0 10 0 0))
   $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
   $url = [string]$u.url
   if ($url -match '^https://github\.com/') { [void]$row.Children.Add((Btn '看版本說明頁' { Start-Process $url }.GetNewClosure() $false 12)) }
-  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12))
+  if ($can) {
+    $busy = $script:UpdRunning
+    $ub = Btn $(if ($busy) { '更新中…' } else { "更新到 v$($u.latest)" }) { $p.Close(); StartUpdate }.GetNewClosure() $true 12
+    $ub.IsEnabled = -not $busy; [void]$row.Children.Add($ub)
+  }
   [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+# one-click update: butler-update.ps1 runs hidden and writes coordination\live\update-run.json; UpdateTick watches it every 2 s
+$UPDRUN = "$LIVE\update-run.json"; $script:UpdRunning = $false; $script:UpdRunAt = 0
+function StartUpdate {
+  if ($script:UpdRunning) { Flash '更新已經在跑了。'; return }
+  try { if ([IO.File]::Exists($UPDRUN)) { [IO.File]::Delete($UPDRUN) } } catch {}
+  $script:UpdRunning = $true; $script:UpdRunAt = NowEpoch; $script:UpdLookAt = 0
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PM\core\tools\butler-update.ps1"
+  Flash '開始更新 butler-kit…(在背景跑,完成後會跳出結果)'
+}
+function UpdateRunTick {
+  $j = $null; try { if ([IO.File]::Exists($UPDRUN)) { $j = [IO.File]::ReadAllText($UPDRUN, $U8) | ConvertFrom-Json } } catch {}
+  if (-not $j) { if ((NowEpoch) - $script:UpdRunAt -gt 120) { $script:UpdRunning = $false; Flash '更新程式沒有回報(兩分鐘內沒有開始);請稍後再試,或看 docs\how-to\update.md 手動更新。' $true }; return }
+  if ($j.state -eq 'running') { Flash "更新中:$($j.step)"; return }
+  $script:UpdRunning = $false
+  try { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PM\core\tools\butler-update-check.ps1" } catch {}
+  UpdateResultPopup $j
+}
+function UpdateResultPopup($j) {
+  $ok = ($j.state -eq 'ok')
+  $pp = Popup $(if ($ok) { 'butler-kit 更新完成' } elseif ($j.state -eq 'nothing') { 'butler-kit 已是最新版' } else { 'butler-kit 更新沒有完成' }) 580; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB ([string]$j.message) 13.5 $(if ($ok -or $j.state -eq 'nothing') { $C.fg } else { $C.crit }) $true))
+  if ($j.backup -and -not $ok) { [void]$root.Children.Add((M (TB "備份:$($j.backup)" 12 $C.dim) 0 8 0 0)) }
+  [void]$root.Children.Add((M (TB "完整紀錄:$($j.log)" 12 $C.dim) 0 6 0 0))
+  if ($ok) { [void]$root.Children.Add((M (TB "控制台要重開才會用新版。已開著的$($MgrName)窗與工作窗不用關;之後新開的窗就是新版。" 12.5 $C.dim) 0 10 0 0)) }
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  $lf = [string]$j.log
+  if ($lf -and [IO.File]::Exists($lf)) { [void]$row.Children.Add((Btn '看紀錄' { Start-Process notepad.exe -ArgumentList ('"' + $lf + '"') }.GetNewClosure() $false 12)) }
+  if ($ok) { [void]$row.Children.Add((Btn '稍後再重開' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '現在重開控制台' { $p.Close(); RestartConsole }.GetNewClosure() $true 12)) }
+  else { [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12)) }
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function RestartConsole {
+  # a hidden helper waits for this console to exit (single-instance check), then starts the new one
+  $exe = "$PM\core\tools\butler-live.exe"
+  $start = $(if ([IO.File]::Exists($exe)) { "Start-Process '$exe'" } else { "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-STA','-File','$PM\core\tools\butler-live-ui.ps1'" })
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "Wait-Process -Id $PID -Timeout 60 -ErrorAction SilentlyContinue; $start"
+  $win.Close()
 }
 function Tick {
   try {

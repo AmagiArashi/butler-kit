@@ -13,6 +13,8 @@
 #   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
 #   update_check       on | off: the console looks for a newer butler-kit release once a day and only shows a notice (default: on)
 #   update_repo        owner/name of the repository the zip-install check asks GitHub about (default: the official repository)
+#   update_api         GitHub API base for the zip-install check and update (default https://api.github.com; tests point it elsewhere)
+#   update_install     on | off: the notice offers an update button (butler-update.ps1) that runs only when pressed (default: on)
 #   window_tag         tag added to window titles, " [tag]" (default: none for the default config folder, else its name, e.g. butlertest;
 #                      "none" turns it off)
 # Kept ASCII-only so PowerShell 5.1 reads it with any encoding; CJK defaults are built from code points.
@@ -28,6 +30,8 @@ function Read-ButlerCfg([string]$root) {
     show_codex        = 'off'
     update_check      = 'on'
     update_repo       = 'AmagiArashi/butler-kit'
+    update_install    = 'on'
+    update_api        = 'https://api.github.com'
   }
   $p = Join-Path $root 'personal\butler.cfg'
   try {

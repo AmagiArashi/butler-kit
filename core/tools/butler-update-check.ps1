@@ -47,7 +47,7 @@ function Invoke-GitTags {
 function Invoke-ReleaseApi([string]$repo) {
   if ($repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "update_repo is not owner/name: $repo" }
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  $r = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'butler-kit-update-check'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 20 -UseBasicParsing
+  $r = Invoke-RestMethod -Uri "$(([string]$BUTLER.update_api).TrimEnd('/'))/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'butler-kit-update-check'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 20 -UseBasicParsing
   $n = [string]$r.body; if ($n.Length -gt 1500) { $n = $n.Substring(0, 1500) + ' ...' }
   return @{ tag = [string]$r.tag_name; notes = $n }
 }
