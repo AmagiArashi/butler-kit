@@ -5,6 +5,7 @@
 |---|---|
 | `CLAUDE.md` | 管家規則 |
 | `setup.ps1` | 安裝器 |
+| `VERSION` | 目前版本號(setup 健檢與控制台的新版提醒都讀它) |
 | `core\tools\` | 開窗、hook、狀態列、控制台、帳號、關窗腳本;`butler-config.ps1` 讀設定 |
 | `core\skills\` | 管家指令 |
 | `core\templates\` | primer 範本、任務板骨架、報告範本、settings 範本 |

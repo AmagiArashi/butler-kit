@@ -13,6 +13,8 @@
 | `switch_at` | `100` | 50~100 | 用到幾 % 算用完;100 = 被拒才換 | `switch_at=95` |
 | `accounts_dir` | 見說明 | 資料夾路徑 | 存帳號登入的地方。預設:設定資料夾是預設時 `%USERPROFILE%\.claude-accounts`,否則 `<設定資料夾>-accounts` | (通常不用填) |
 | `window_tag` | 見說明 | 英數字、`none` | 加在視窗標題後的標記 ` [標記]`,讓同一台電腦上兩套安裝的控制台只找自己的窗。預設:設定資料夾是預設時不加,否則用設定資料夾名(例 `butlertest`);`none` = 不加 | `window_tag=lab` |
+| `update_check` | `on` | `on`、`off` | 控制台一天查一次有沒有新版,有就在上方顯示「🆕 新版」;只提醒、不會自動更新。`off` = 不連線查 | `update_check=off` |
+| `update_repo` | 官方 repo | `擁有者/名稱` | zip 安裝查新版時問 GitHub 的哪個 repo(git 安裝查的是你自己的 origin,不看這個) | (通常不用填) |
 | `special_root` | 見說明 | 資料夾路徑 | 特殊帳號各自的設定資料夾。預設同上規則,結尾 `-special` | (通常不用填) |
 
 ## personal\ 其他檔

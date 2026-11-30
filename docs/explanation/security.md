@@ -1,7 +1,9 @@
 # 資安風險與注意事項
 
 butler-kit 會在你的電腦上自動做很多事(掛 hook、換帳號登入、轉傳 Slack 訊息)。這份列出每一項的風險、目前怎麼防,以及你要注意什麼。
-v0.1.0 版的自我檢查:程式裡沒有下載或動態執行外部程式碼;唯一的對外連線是 Slack 附屬功能連 `https://slack.com/api/`(而且只有你打開它才會連)。
+自我檢查:程式裡沒有下載或動態執行外部程式碼。對外連線只有兩種:
+- **新版本提醒**(預設開):控制台一天查一次有沒有新版。git 安裝用你自己的 git 登入跑 `git ls-remote --tags origin`;zip 安裝匿名查一次 `https://api.github.com/repos/<update_repo>/releases/latest`。只讀版本號與版本說明,不送出任何個人資料,也不下載、不更新。在 `personal\butler.cfg` 加 `update_check=off` 就不再連線。
+- **Slack 附屬功能**:連 `https://slack.com/api/`,只有你打開它才會連。
 
 ## 風險清單
 | # | 風險 | 在哪 | 可能的影響 | 目前的防護 | 你要注意 |
