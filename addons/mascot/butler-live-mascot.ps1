@@ -266,7 +266,7 @@ function Mascot-WaitRows {
   $out = @(); $m = $script:Model; if (-not $m) { return ,$out }
   foreach ($s in @($m.wait)) {
     if (-not $s -or -not $s.task) { continue }
-    $kind = if ($s.level -eq 'red') { 'red' } elseif ($s.waitType -eq 'decide' -or $s.waitType -eq 'perm') { 'yellow' } else { 'idle' }
+    $kind = if ($s.level -eq 'red') { 'red' } elseif ($s.waitType -and $s.waitType -ne 'external') { 'yellow' } else { 'idle' }
     $label = switch ($s.waitType) { 'perm' { '等權限' } 'decide' { '需你決定' } default { '等你' } }
     if ($s.level -eq 'red' -and $s.waitType -ne 'perm') { $label = "$label(紅)" }
     $out += [pscustomobject]@{ task = [string]$s.task; sid = $s.sid; kind = $kind; label = $label; min = [int]$s.waitMin; text = (Mascot-Cut $s.waitText 70) }

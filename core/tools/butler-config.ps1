@@ -15,6 +15,8 @@
 #   update_repo        owner/name of the repository the zip-install check asks GitHub about (default: the official repository)
 #   update_api         GitHub API base for the zip-install check and update (default https://api.github.com; tests point it elsewhere)
 #   update_install     on | off: the notice offers an update button (butler-update.ps1) that runs only when pressed (default: on)
+#   plugins            on | off: load plugins from personal\plugins\ and plugin_dirs (default: on; see docs\reference\plugins.md)
+#   plugin_dirs        extra plugin folders, ';' separated (default: none)
 #   window_tag         tag added to window titles, " [tag]" (default: none for the default config folder, else its name, e.g. butlertest;
 #                      "none" turns it off)
 # Kept ASCII-only so PowerShell 5.1 reads it with any encoding; CJK defaults are built from code points.
@@ -32,6 +34,8 @@ function Read-ButlerCfg([string]$root) {
     update_repo       = 'AmagiArashi/butler-kit'
     update_install    = 'on'
     update_api        = 'https://api.github.com'
+    plugins           = 'on'
+    plugin_dirs       = ''
   }
   $p = Join-Path $root 'personal\butler.cfg'
   try {

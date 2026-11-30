@@ -13,6 +13,7 @@
 param([switch]$Loop, [int]$Interval = 5, [switch]$Open, [switch]$Collect, [switch]$NoCollector, [switch]$Prune)
 $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent   # kit root (two levels above core\tools)
 . "$PSScriptRoot\butler-config.ps1"   # $BUTLER settings + $MgrName (manager window name)
+. "$PSScriptRoot\butler-plugins.ps1"  # plugin registry; the data.ps1 files are loaded at the end of this file
 $LIVE = "$PM\coordination\live"
 $OUT = "$PM\tmp\butler-live.html"
 $STOP = "$PM\tmp\butler-live.stop"
@@ -209,7 +210,20 @@ function LoadSessions {
         elseif ($waitText -match '(\d+)\s*小時後') { $dueAt = $now + [int]$Matches[1] * 3600; $dueText = "$($Matches[1]) 小時後" }
         elseif ($waitText -match '(\d+)\s*分(鐘)?後') { $dueAt = $now + [int]$Matches[1] * 60; $dueText = "$($Matches[1]) 分後" }
       }
-      else { $waitType = 'decide' }
+      else {
+        $waitType = 'decide'
+        # plugins may name a more specific wait (first answer wins): @{ waitType; extKind; dueAt; dueText }.
+        # waitType 'external' = not waiting for the user (listed under 等時間); anything else is shown as waiting for the user.
+        if ($script:BPData.Count) {
+          $cx = @{ sid = $sid; task = [string]$u.task; project = [string]$u.project; cwd = ([string]$u.cwd -replace '\\\\', '\'); state = $state; notif = $notifT; waitText = $waitText; now = $now }
+          foreach ($r in (Invoke-ButlerHook $script:BPData 'classify' @($cx))) {
+            $c = $r.value; if (-not ($c -is [hashtable]) -or -not $c.waitType) { continue }
+            $waitType = [string]$c.waitType; if ($c.extKind) { $extKind = [string]$c.extKind } elseif ($waitType -eq 'external') { $extKind = 'external' }
+            if ($c.dueAt) { $dueAt = [long]$c.dueAt }; if ($c.dueText) { $dueText = [string]$c.dueText }
+            break
+          }
+        }
+      }
     }
     $level = 'blue'
     if ($state -eq 'dead' -or $waitType -eq 'perm' -or $ctx -ge 85 -or $lim) { $level = 'red' } elseif ($state -in 'waiting', 'idle' -and $waitType -ne 'external') { $level = 'yellow' }
@@ -271,8 +285,10 @@ function RunCollector {
     }
     $procs = @()
     try { foreach ($p in [Diagnostics.Process]::GetProcessesByName('claude')) { $procs += @{ pid = $p.Id; started = (Epoch $p.StartTime) } } } catch {}
-    $env = @{ at = (NowEpoch); took_s = [int]((Get-Date) - $t0).TotalSeconds; cpu = $cpu; git_skipped = ($cpu -ge $CPU_GATE); git = $git; claude = $procs }
-    WriteAtomic $ENVF ($env | ConvertTo-Json -Depth 5)
+    # plugins' slow probes: whatever collect returns is kept under env.plugins.<name> (the CPU gate is theirs to honour)
+    $plug = @{}; foreach ($r in (Invoke-ButlerHook $script:BPData 'collect' @(@{ sessions = $sessions; cpu = $cpu; cpuGate = $CPU_GATE }))) { $plug[$r.name] = $r.value }
+    $env = @{ at = (NowEpoch); took_s = [int]((Get-Date) - $t0).TotalSeconds; cpu = $cpu; git_skipped = ($cpu -ge $CPU_GATE); git = $git; claude = $procs; plugins = $plug }
+    WriteAtomic $ENVF ($env | ConvertTo-Json -Depth 7)
   } finally { if ([IO.File]::Exists($LOCK)) { [IO.File]::Delete($LOCK) } }
 }
 # RUNTIME_RULES §5 auto-close — mechanical checks (runs in the background worker) ----------------
@@ -562,8 +578,8 @@ function Build {
   if ($rl5 -and ([int]$rl5) -ge 80) { $r5e = 0; foreach ($s in $active) { if ($s.rl5Reset) { $u2 = ReadKv "$LIVE\$($s.sid).usage"; if ($u2.rl_5h_reset) { $r5e = [long]$u2.rl_5h_reset; break } } }; if ($r5e -gt $now) { $timers += [pscustomobject]@{ kind = 'quota'; task = ''; sid = ''; text = "Claude 5h 額度 $rl5% → 重置"; dueAt = $r5e; dueText = (ResetText $r5e) } } }
   $listed = @{}
   foreach ($s in $waitExt) {
-    $k = 'window'
-    $txt = (([string]$s.waitText) -replace '^\s*(⏳|\[⏳\])\s*', '')
+    $k = 'window'; if ($s.extKind -and $s.extKind -ne 'external') { $k = [string]$s.extKind }   # a plugin's own kind (e.g. a queue) keeps its icon
+    $txt =(([string]$s.waitText) -replace '^\s*(⏳|\[⏳\])\s*', '')
     $timers += [pscustomobject]@{ kind = $k; task = $s.task; sid = $s.sid; text = $txt; dueAt = $s.dueAt; dueText = $(if ($s.dueText) { $s.dueText } else { '未定' }) }; $listed[$s.task] = $true
   }
   foreach ($q in $schedule) { $qd = 0; $qt = ''; if ($q.text -match '(\d{1,2}):(\d{2})') { $d = (Get-Date).Date.AddHours([int]$Matches[1]).AddMinutes([int]$Matches[2]); if ($d -lt (Get-Date).AddMinutes(-30)) { $d = $d.AddDays(1) }; $qd = Epoch $d; $qt = $d.ToString('HH:mm') }; $timers += [pscustomobject]@{ kind = 'schedule'; task = ''; sid = ''; text = ((([string]$q.text) -replace '^\s*(⏳|\[⏳\])\s*', '') -replace '^\s*\d{1,2}:\d{2}\s*', ''); dueAt = $qd; dueText = $(if ($qt) { $qt } else { '未定' }) } }
@@ -571,7 +587,14 @@ function Build {
   $script:Model = @{ now = $now; active = $active; wait = $wait; gone = $gone; previews = $previews; prevLatest = $prevLatest; prevCount = $prevCount; perm = $perm; costSum = $costSum; rl5 = $rl5; rl7 = $rl7; spUsage = $spUsage; spWin = $spWin; rl5Reset = $rl5Reset; rl7Reset = $rl7Reset; schedule = $schedule; codex = $codex; close = $closeRows; redItems = $redItems; waitTypes = $waitTypes; unreadCount = $unreadCount; waitExt = $waitExt; timers = $timers; regDiff = ($regNoHeart.Count + $liveNoReg.Count); hi = $hi; alerts = $script:alertRows
     unread = $unread; layers = $layers; mcpRows = $mcpRows; inbox = $inbox; reqs = $reqs; procs = $procs; nKill = $nKill; nBash = $nBash; nCon = $nCon
     storm = $storm; env = $env; envAt = $envAt; projectKeys = $projectKeys; byProject = $byProject; sessions = $sessions
-    pendOpen = $pendOpen; valOpen = $valOpen; regOpen = $regOpen; regNoHeart = $regNoHeart; liveNoReg = $liveNoReg; mgr = $mgr; notesPending = $notesPending }
+    pendOpen = $pendOpen; valOpen = $valOpen; regOpen = $regOpen; regNoHeart = $regNoHeart; liveNoReg = $liveNoReg; mgr = $mgr; notesPending = $notesPending
+    plugins = @{}; pluginErr = @{} }
+  # plugins add to the model: plugins.<name> (their own data), redItems, timers, waitTypes. Data only — the model crosses runspaces.
+  if ($script:BPData.Count) {
+    [void](Invoke-ButlerHook $script:BPData 'build' @($script:Model))
+    $script:Model.timers = @($script:Model.timers | Sort-Object -Property @{Expression = { if ($_.dueAt) { $_.dueAt } else { [long]::MaxValue } } })
+  }
+  foreach ($k in @($script:BPErr.Keys)) { $script:Model.pluginErr[$k] = [string]$script:BPErr[$k] }
 
   $sb = New-Object Text.StringBuilder
   [void]$sb.Append(@"
@@ -690,6 +713,8 @@ function Snapshot($kind) {
   [IO.File]::WriteAllText($f, ($lines -join "`n") + "`n", $U8); return $f
 }
 
+# plugins (personal\plugins\*\data.ps1 + plugin_dirs): loaded here so they can use every function above; script scope on purpose
+foreach ($bpf in (Get-ButlerPluginFiles 'data.ps1' $PM)) { try { . $bpf } catch { Set-ButlerPluginError $bpf $_ } }
 if ($MyInvocation.InvocationName -eq '.') { return }   # dot-sourced for testing: load functions only
 if (-not [IO.Directory]::Exists("$PM\tmp")) { [IO.Directory]::CreateDirectory("$PM\tmp") | Out-Null }
 if ($Collect) { RunCollector; exit 0 }

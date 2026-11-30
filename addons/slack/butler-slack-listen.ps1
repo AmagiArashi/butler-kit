@@ -193,6 +193,8 @@ function Handle-Event($e) {
   $owners = @(([string]$cfg.owner_ids).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) + @([string]$cfg.user_id)
   if ($owners -notcontains [string]$e.user) { Write-Log "ignored: not the owner ($($e.user))"; return }
   $text = [string]$e.text; $ch = [string]$e.channel; $ts = [string]$e.ts; $th = [string]$e.thread_ts
+  # plugins (listen.ps1) see the owner's messages first; a hook that returns $true has handled it
+  foreach ($r in (Invoke-ButlerHook $script:BPListen 'event' @(@{ text = $text; ch = $ch; ts = $ts; th = $th; user = [string]$e.user; channelType = [string]$e.channel_type; cfg = $cfg }))) { if ($r.value -eq $true) { Write-Log "event handled by plugin $($r.name)"; return } }
   # 手機上的開關指令(頂層訊息,白名單才有效)
   #   傳話 暫停 / 傳話 恢復 / 傳話 狀態     推手機 開 / 推手機 關
   # 控制台的「💬 Slack 傳話」鈕是更強的緊急停止(整個 listener 停掉);手機上的「暫停」是 listener 照常、只是不送進視窗。
@@ -282,6 +284,7 @@ function Handle-Interactive($pl) {
     if ($r -and $r.ok) { Deliver $task $msg $ch ([string]$r.ts) $mts $pre; Write-Log "button $aid -> $task" }
   }
   foreach ($a in @($pl.actions)) { if ([string]$a.action_id -in 'approve_live', 'deny_live') { Approve-Click $a $who $owners $ch $mts } }
+  if ($script:BPListen.Count) { foreach ($a in @($pl.actions)) { [void](Invoke-ButlerHook $script:BPListen 'action' @($a, @{ who = $who; owners = $owners; isOwner = ($owners -contains $who); ch = $ch; mts = $mts; cfg = $cfg })) } }   # plugin buttons: each hook checks its own action_id
   foreach ($a in @($pl.actions)) {
     if ([string]$a.action_id -notin 'shadow_approve', 'shadow_deny') { continue }
     $parts = ([string]$a.value).Split('|'); $task = $parts[0]; $sid = $(if ($parts.Count -gt 1) { $parts[1] } else { '' })
@@ -378,6 +381,9 @@ function Approve-Click($a, $who, $owners, $pch = '', $pts = '') {
 }
 # ---- Socket Mode loop ----
 Add-Type -AssemblyName System.Net.Http | Out-Null
+# plugins (personal\plugins\*\listen.ps1 + plugin_dirs): loaded after every function above; script scope on purpose
+. "$Root\core\tools\butler-plugins.ps1"
+foreach ($bpf in (Get-ButlerPluginFiles 'listen.ps1' $Root)) { try { . $bpf; Write-Log "plugin loaded: $bpf" } catch { Set-ButlerPluginError $bpf $_; Write-Log "plugin load error: $bpf $($_.Exception.Message)" } }
 Write-Log "listener start pid=$PID"
 $backoff = 5
 while ($true) {
@@ -396,6 +402,7 @@ while ($true) {
     if (-not $recv) { $seg = New-Object System.ArraySegment[byte] -ArgumentList @(, $buf); $recv = $ws.ReceiveAsync($seg, [Threading.CancellationToken]::None) }
     if (-not $recv.Wait(2000)) {
       try { Approve-Poll } catch { Write-Log "approve poll error: $($_.Exception.Message)" }
+      if ($script:BPListen.Count) { $n0 = $script:BPErr.Count; [void](Invoke-ButlerHook $script:BPListen 'poll' @()); if ($script:BPErr.Count -ne $n0) { Write-Log "plugin error: $(($script:BPErr.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; ')" } }
       if (((Now) - $lastHouse) -ge 10) {
         $lastHouse = Now; Check-Delivered
         $c2 = Read-Cfg; if ($c2.listen -ne 'on' -or -not (Beat-Ok)) { try { [void]$ws.CloseAsync('NormalClosure', 'bye', [Threading.CancellationToken]::None).Wait(3000) } catch {}; break }

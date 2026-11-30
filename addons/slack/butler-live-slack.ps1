@@ -214,7 +214,7 @@ function SlackPass($m) {
   }
   if (-not $quiet) {
     foreach ($s in @($m.wait)) {
-      if (-not $s -or $s.waitType -ne 'decide') { continue }
+      if (-not $s -or -not $s.waitType -or $s.waitType -in 'perm', 'external') { continue }   # decide, or a plugin's own wait for the user
       $at = [long]$s.stateAt; if (-not $at) { continue }
       $mins = [int](($now - $at) / 60); if ($mins -lt $yMin) { continue }
       $k = "yel|$($s.sid)|$at"; if ($led.ContainsKey($k)) { continue }
@@ -459,6 +459,9 @@ function Board-Item($s, $kind, $extra) {
   if ($kind -eq 'busy' -and $recent) { $blocks += Board-Ctx "最近:$recent" }
   elseif (@($meta).Count) { $blocks += Board-Ctx ($meta -join '  ·  ') }   # Slack rejects an empty context text (invalid_blocks)
   $optSig = ''
+  # plugins (ui.ps1 boardMenu = { param($task, $kind) @(@{ text = '...'; id = 'my_action' }) }) add items to the card's ⋯ menu;
+  # the Slack listener sends them back as quick_menu with value quick|<task>|<id>, for the plugin's listen.ps1 action hook
+  $plugMenu = @(); if ($script:BPUi) { foreach ($r in (Invoke-ButlerHook $script:BPUi 'boardMenu' @($task, $kind))) { foreach ($it in @($r.value)) { if ($it -and $it.text -and $it.id) { $plugMenu += @{ text = @{ type = 'plain_text'; text = [string]$it.text }; value = "quick|$task|$($it.id)" } } } } }
   if ($approve) {
     $blocks += @{ type = 'actions'; elements = @(
         @{ type = 'button'; action_id = 'approve_live'; style = 'primary'; value = [string]$approve.id; text = @{ type = 'plain_text'; text = '✅ 核准一次' } },
@@ -470,8 +473,11 @@ function Board-Item($s, $kind, $extra) {
     $els = @()
     foreach ($o in @($opts)) { $l = "$($o.label). $($o.text)"; if ($l.Length -gt 28) { $l = $l.Substring(0, 28) + '…' }; $els += @{ type = 'button'; action_id = "opt_$($o.label)"; value = "opt|$task|$($o.label)|$($o.text)"; text = @{ type = 'plain_text'; text = $l } } }
     $menu = @(); foreach ($b in $script:QuickButtons) { $menu += @{ text = @{ type = 'plain_text'; text = $b.text }; value = "quick|$task|$($b.id)" } }
+    $menu += @($plugMenu)
     $els += @{ type = 'overflow'; action_id = 'quick_menu'; options = $menu }
     $blocks += @{ type = 'actions'; elements = $els }
+  } elseif ($plugMenu.Count) {   # plugin menu items stay reachable on cards that have no quick menu
+    $blocks += @{ type = 'actions'; elements = @(@{ type = 'overflow'; action_id = 'quick_menu'; options = @($plugMenu) }) }
   }
   # ---- 討論串內容 ----
   $infoLines = @("📌 *$tk*$(if ($title) { "  $title" })"); if ($gn -or ($g -and $g -ne 'PM')) { $infoLines += "專案:$((@($g, $gn) | Where-Object { $_ }) -join ' ')" }; if ($next) { $infoLines += "下一步:$next" }; $infoLines += "_在這個討論串回覆 = 傳話給 $tk(不構成 push、刪檔等不可逆動作的授權)_"

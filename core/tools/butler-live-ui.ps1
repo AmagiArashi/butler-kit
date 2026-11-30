@@ -387,11 +387,14 @@ function StatusLine($session, $ext = $null) {
   $sline = ''; $scol = $C.info
   if ($ext) {
     $icon = switch ($ext.kind) { 'mcp' { '🔁' } default { '⏳' } }
+    if ($script:BPExtIcon -and $script:BPExtIcon[[string]$ext.kind]) { $icon = [string]$script:BPExtIcon[[string]$ext.kind] }   # a plugin's own timer kind
     $sline = "$icon $($ext.text) · $($ext.dueText) · 不是等你"
   } else { switch ($session.waitType) {
     'perm'   { $sline = "! 等權限 · $($session.waitMin) 分"; $scol = $C.crit }
     'decide' { $sline = "◷ 需你決定 · $($session.waitMin) 分"; $scol = $C.warn }
-    default  { if ($session.state -in 'dead', 'closed') { $sline = '✕ 沒心跳'; $scol = $C.dim } elseif ($session.state -eq 'busy') { $sline = '↻ 執行中'; $scol = $C.info } else { $sline = '? 狀態未知'; $scol = $C.dim } }
+    default  { $ps = $null; if ($session.waitType -and $script:BPStatus) { $ps = $script:BPStatus[[string]$session.waitType] }
+      if ($ps) { $sline = "$($ps.icon) $($ps.text) · $($session.waitMin) 分"; $scol = $(if ($ps.color -and $C[[string]$ps.color]) { $C[[string]$ps.color] } elseif ($ps.color) { [string]$ps.color } else { $C.warn }) }   # a plugin's own wait type
+      elseif ($session.state -in 'dead', 'closed') { $sline = '✕ 沒心跳'; $scol = $C.dim } elseif ($session.state -eq 'busy') { $sline = '↻ 執行中'; $scol = $C.info } else { $sline = '? 狀態未知'; $scol = $C.dim } }
   } }
   if ($session.ctx -ge 85) { $sline += "   ! ctx $($session.ctx)%"; $scol = $C.crit }
   return @($sline, $scol)
@@ -629,7 +632,7 @@ function ManagerRow($mgr) {
     $t = TB " $($MgrName)" 16 $C.fg $true $false; $t.FontFamily = 'Consolas'; [void]$h.Children.Add($t)
     if ($mgr.unread) { $d = Dot $C.crit; $d.Width = 8; $d.Height = 8; $d.Margin = [Windows.Thickness]::new(4, 0, 0, 8); $d.VerticalAlignment = 'Top'; $d.ToolTip = '你上次看過之後有新東西'; [void]$h.Children.Add($d) }
     $q5 = '—'; if ($mgr.rl5) { $q5 = "$($mgr.rl5)%" }
-    $ms = SessionState $mgr; if ($mgr.waitType -eq 'perm') { $ms = '!  等權限' } elseif ($mgr.waitType -eq 'decide') { $ms = "◷ 等你 · $($mgr.waitMin) 分" } elseif ($mgr.state -eq 'busy') { $ms = '↻ 執行中' }
+    $ms = SessionState $mgr; if ($mgr.waitType -eq 'perm') { $ms = '!  等權限' } elseif ($mgr.waitType -and $mgr.waitType -ne 'external') { $ms ="◷ 等你 · $($mgr.waitMin) 分" } elseif ($mgr.state -eq 'busy') { $ms = '↻ 執行中' }
     $msc = $C.dim; if ($mgr.waitType -eq 'perm') { $msc = $C.crit } elseif ($mgr.waitType) { $msc = $C.warn }
     [void]$h.Children.Add((M (TB $ms 13 $msc $true $false) 10 0 0 0))
     [void]$v.Children.Add($h)
@@ -667,6 +670,7 @@ function OccupyRow($m) {
     $names = @(); foreach ($s in $ss) { $names += $s.task }; $l2 = '空'; $l2c = $C.dim; if ($names.Count) { $l2 = ($names -join ' · '); $l2c = $C.fg }; if ($ss.Count -ge 2) { $l2 += '  同專案多窗' }; [void]$v.Children.Add((TB $l2 11 $l2c))
     $gi = $null; if ($projectDirs.ContainsKey($gk)) { $gi = GitOf $m.env $projectDirs[$gk] }
     if ($gi -and $gi.branch) { $gt = $gi.branch; $gc = $C.dim; if ($null -ne $gi.unpushed -and $gi.unpushed -gt 0) { $gt += "  +$($gi.unpushed) 未推"; $gc = $C.warn }; [void]$v.Children.Add((TB $gt 10 $gc $false $false)) }
+    foreach ($r in (Invoke-ButlerHook $script:BPUi 'occupy' @($m, $gk))) { foreach ($x in @($r.value)) { if ($x -is [Windows.UIElement]) { [void]$v.Children.Add($x) } elseif ($x) { [void]$v.Children.Add((TB ([string]$x) 10 $C.dim $false $false)) } } }   # plugin lines per project
     $b.Child = $v; [void]$ow.Children.Add($b)
   }
   [void]$Occupy.Children.Add($ow)
@@ -1247,7 +1251,7 @@ function Render {
   foreach ($key in @($script:Expanders.Keys)) { $script:Expanded[$key] = $script:Expanders[$key].IsExpanded }
   $script:Expanders = @{}; $script:Cards = @()
   $ClockT.Text = "$($model.sessions.Count) 個視窗 · 更新 $((Get-Date).ToString('HH:mm:ss'))"
-  $Foot.Text = ''
+  $Foot.Text = ((@(Invoke-ButlerHook $script:BPUi 'foot' @($model)) | ForEach-Object { [string]$_.value } | Where-Object { $_ }) -join ' · ')   # plugin footer text
   # row 1 = compact counters (zero-valued exception counters are hidden), row 2 = one quota cell per account + non-zero backlog pills.
   # layout A: bottom status bar = usage per account, then manager backlog (non-zero only; click = dock the manager window)
   $Pills.Children.Clear()
@@ -1262,6 +1266,11 @@ function Render {
   $toMgr = { if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $MgrName } else { FocusTask $MgrName }; UpdateStageLabels }
   foreach ($p in @(@("待拍板 $($model.pendOpen)", $model.pendOpen, $false), @("可驗 $($model.valOpen)", $model.valOpen, $false), @("未收報告 $($model.inbox)", $model.inbox, $false), @("reply 未讀 $($model.unread.Count)", $model.unread.Count, $false), @("requests 未結 $($model.reqs)", $model.reqs, $false), @("對帳差異 $($model.regDiff)", $model.regDiff, $true))) {
     if ($p[1]) { $pc = $C.warn; if ($p[2]) { $pc = $C.crit }; [void]$Pills.Children.Add((SbSeg (TB $p[0] 12 $pc $false $false) "$($MgrName)負責的待辦;點一下停靠$($MgrName)窗" $toMgr)) }
+  }
+  foreach ($r in (Invoke-ButlerHook $script:BPUi 'pills' @($model))) { foreach ($x in @($r.value)) { if ($x -is [Windows.UIElement]) { [void]$Pills.Children.Add($x) } } }   # plugin segments (build them with SbSeg)
+  if ($model.pluginErr -and $model.pluginErr.Count -or $script:BPErr.Count) {
+    $pe = @(); foreach ($k in @($model.pluginErr.Keys)) { $pe += "$k(資料層):$($model.pluginErr[$k])" }; foreach ($k in @($script:BPErr.Keys)) { $pe += "$k(控制台):$($script:BPErr[$k])" }
+    [void]$Pills.Children.Add((SbSeg (TB "插件錯誤 $($pe.Count)" 12 $C.crit $false $false) ("插件出錯,其餘功能照常。`n" + ($pe -join "`n") + "`n插件在 personal\plugins\ 或 butler.cfg 的 plugin_dirs;butler.cfg 寫 plugins=off 可全部關掉。")))
   }
   # accounts have their own row above it, and that row wraps instead of clipping
   $Accts.Children.Clear(); $lbl = TB '帳號' 12.5 $C.fg $true $false; $lbl.VerticalAlignment = 'Center'; $lbl.Margin = [Windows.Thickness]::new(8, 0, 4, 0); [void]$Accts.Children.Add($lbl)
@@ -1311,6 +1320,7 @@ function Render {
     $jump = $null; if ($tgt) { $jump = { if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $tgt } else { FocusTask $tgt }; UpdateStageLabels }.GetNewClosure() }
     [void]$Kpis.Children.Add((KpiC $metric[0] $metric[1] $C.crit $jump $(if ($tgt) { "點一下停靠 $tgt" } else { '' })))
   }
+  foreach ($r in (Invoke-ButlerHook $script:BPUi 'kpis' @($model))) { foreach ($x in @($r.value)) { if ($x -is [Windows.UIElement]) { [void]$Kpis.Children.Add($x) } } }   # plugin counters (build them with KpiC)
   if ($script:Upd -and $script:Upd.newer) { [void]$Kpis.Children.Add((KpiC "v$($script:Upd.latest)" '🆕 新版' $C.ok { UpdatePopup } "butler-kit 有新版 v$($script:Upd.latest)(目前 v$($script:Upd.current))。點一下看怎麼更新;不會自動下載或更新。")) }
   $closeBusy = @{}; if ($model.close) { foreach ($ci in $model.close) { if ($ci.closing -or $ci.manual -or ($script:AutoClose -and ($ci.cdAt -or $ci.cancelled))) { $closeBusy[[string]$ci.task] = $true } } }   # a window in a close flow keeps the full card (countdown / cancel button live there)
   if ($true) {
@@ -1411,6 +1421,11 @@ if (Test-Path "$PSScriptRoot\butler-live-stage.ps1") { . "$PSScriptRoot\butler-l
 if (Test-Path "$PSScriptRoot\butler-live-alerts.ps1") { . "$PSScriptRoot\butler-live-alerts.ps1" }   # toast de-dup, single taskbar flash, overlay badge
 if (Test-Path "$PM\addons\slack\butler-live-slack.ps1") { . "$PM\addons\slack\butler-live-slack.ps1"; try { Slack-EnsureCfg; $script:SlackBtn = Btn (Slack-BtnText) { Slack-Toggle }.GetNewClosure(); $script:SlackBtn.ToolTip = '推手機(Slack 私訊):打開後紅色件立刻推、黃色件等滿 20 分推;設定在 coordination\live\slack.cfg'; [void]$win.FindName('TopActions').Children.Insert(0, $script:SlackBtn); $script:ListenBtn = Btn (Listen-BtnText) { Listen-Toggle }.GetNewClosure(); $script:ListenBtn.ToolTip = 'Slack 傳話(緊急停止):關掉後 Slack 上的回覆不會再送進任何視窗'; [void]$win.FindName('TopActions').Children.Insert(1, $script:ListenBtn); $script:ApproveBtn = Btn (Approve-BtnText) { Approve-Toggle }.GetNewClosure(); $script:ApproveBtn.ToolTip = 'Slack 核准(階段 1):開啟前會先顯示風險說明;只能在這裡開,Slack 上只能關'; [void]$win.FindName('TopActions').Children.Insert(2, $script:ApproveBtn) } catch {} }   # Slack phase 1 (manual switch)
 if (Test-Path "$PM\addons\mascot\butler-live-mascot.ps1") { . "$PM\addons\mascot\butler-live-mascot.ps1" }   # desktop mascot (replaces the Windows toast while the panel runs)
+# plugins (personal\plugins\*\ui.ps1 + plugin_dirs): script scope on purpose; init gets the window, status maps their wait types
+foreach ($bpf in (Get-ButlerPluginFiles 'ui.ps1' $PM)) { try { . $bpf } catch { Set-ButlerPluginError $bpf $_ } }
+$script:BPStatus = @{}; $script:BPExtIcon = @{}
+foreach ($bp in @($script:BPUi)) { if ($bp.status -is [hashtable]) { foreach ($k in $bp.status.Keys) { $script:BPStatus[[string]$k] = $bp.status[$k] } }; if ($bp.extIcons -is [hashtable]) { foreach ($k in $bp.extIcons.Keys) { $script:BPExtIcon[[string]$k] = [string]$bp.extIcons[$k] } } }
+[void](Invoke-ButlerHook $script:BPUi 'init' @($win))
 # A2: reminder pass on every new model — red = toast once + flash once per event key; yellow = toast once per wait start; overlay = 等你 count
 function AlertPass($m) {
   if (-not (Get-Command Alert-Red -ErrorAction SilentlyContinue)) { return }
@@ -1420,7 +1435,7 @@ function AlertPass($m) {
     if ($cool -and $r.kind -eq 'perm' -and -not (Alert-Seen $r.key)) { $ck = (([string]$r.key) -split '\|')[0..1] -join '|'; if (Alert-Cool $ck 180) { Alert-Remember $r.key; continue } }
     [void](Alert-Red $r.key "立刻處理:$($r.text)" '請切到該視窗親自處理;此通知不構成授權。' $r.task)
   }
-  foreach ($s in $m.wait) { if ($s.waitType -eq 'decide' -and $s.task -ne $MgrName) {
+  foreach ($s in $m.wait) { if ($s.waitType -and $s.waitType -notin 'perm', 'external' -and $s.task -ne $MgrName) {   # decide, or a plugin's own wait for the user
     $wk = "wait|$($s.sid)|$($s.stateAt)"
     if ($cool -and -not (Alert-Seen $wk)) { if (Alert-Cool "wait|$($s.sid)" 180) { Alert-Remember $wk; continue } }
     $b = [string]$s.waitText; if ($b.Length -gt 80) { $b = $b.Substring(0, 80) }; [void](Alert-Yellow $wk "$($s.task) 在等你" $b $s.task) } }
@@ -1462,6 +1477,7 @@ function RenderSig($m) {
   foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)" }
   $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
   $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
+  $parts += "plug|" + ((@(Invoke-ButlerHook $script:BPUi 'sig' @($m)) | ForEach-Object { "$($_.name)=$($_.value)" }) -join ',') + "|err|$(@($m.pluginErr.Keys) -join ',')|$(@($script:BPErr.Keys) -join ',')"   # plugin state changes must re-render
   return ($parts -join ';')
 }
 # every 5 min run butler-usage.ps1 hidden so each account's last figures get saved even if nobody asks.
@@ -1561,6 +1577,7 @@ function Tick {
       try { AlertPass $m } catch { Flash "alert: $($_.Exception.Message)" $true }
       try { if (Get-Command SlackPass -ErrorAction SilentlyContinue) { SlackPass $m } } catch { Flash "slack: $($_.Exception.Message)" $true }
       try { if (Get-Command BoardPass -ErrorAction SilentlyContinue) { BoardPass $m } } catch { Flash "board: $($_.Exception.Message)" $true }
+      [void](Invoke-ButlerHook $script:BPUi 'tick' @($m))   # plugins: once per new model (errors go to the 插件錯誤 segment)
       try { AutoGone $m } catch { Flash "autogone: $($_.Exception.Message)" $true }
   try { UsageSnap } catch {}
       try { LimitWatch $m } catch { Flash "limitwatch: $($_.Exception.Message)" $true }
@@ -1589,6 +1606,6 @@ function HotkeyJump {
 }
 function StopWorker { Stop-ModelWorker $script:Worker; $script:Worker = $null }
 $win.Add_Loaded({ try { Snapshot 'recovery' | Out-Null } catch {}; if (Get-Command Alert-Init -ErrorAction SilentlyContinue) { Alert-Init $win; try { [void](Alert-RegisterHotkey $win { HotkeyJump }) } catch {} }; try { if (Get-Command Mascot-Init -ErrorAction SilentlyContinue) { Mascot-Init } } catch { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) mascot init: $($_.Exception.Message)`n", $U8) } catch {} }; StartWorker; $timer.Start(); if ([IO.File]::Exists($MODEF) -and [IO.File]::ReadAllText($MODEF).Trim() -eq 'mini') { GoMini } })
-$win.Add_Closed({ $timer.Stop(); StopWorker; if (Get-Command Mascot-Close -ErrorAction SilentlyContinue) { Mascot-Close }; try { $mini.Close() } catch {}; if ([IO.File]::Exists($PIDF)) { [IO.File]::Delete($PIDF) } })
+$win.Add_Closed({ $timer.Stop(); StopWorker; [void](Invoke-ButlerHook $script:BPUi 'close' @());if (Get-Command Mascot-Close -ErrorAction SilentlyContinue) { Mascot-Close }; try { $mini.Close() } catch {}; if ([IO.File]::Exists($PIDF)) { [IO.File]::Delete($PIDF) } })
 $app = New-Object Windows.Application; $app.ShutdownMode = 'OnMainWindowClose'; $app.MainWindow = $win
 [void]$app.Run($win)
