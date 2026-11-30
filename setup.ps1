@@ -41,17 +41,23 @@ if ($Zip) {
   if (-not $InstallDir) { $InstallDir = 'C:\work\butler-kit' }
   $InstallDir = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($InstallDir))
   Write-Output "從 zip 安裝:$Zip → $InstallDir"
-  if ($WhatIfPreference) { Write-Output "(預演)會解壓到 $InstallDir 再執行那裡的 setup.ps1;沒有寫入任何檔案。"; exit 0 }
   $unz = Join-Path $env:TEMP "butler-kit-unzip-$Stamp"
-  Expand-Archive -LiteralPath $Zip -DestinationPath $unz -Force
+  Expand-Archive -LiteralPath $Zip -DestinationPath $unz -Force -WhatIf:$false   # temp unpack also in a dry run (the preview needs it)
   $kitSetup = Get-ChildItem $unz -Recurse -Filter 'setup.ps1' -File | Where-Object { Test-Path (Join-Path $_.DirectoryName 'core\tools\butler-config.ps1') } | Select-Object -First 1
   if (-not $kitSetup) { Write-Output 'zip 裡找不到 butler-kit(要有 setup.ps1 與 core\tools)。'; exit 1 }
+  $fw = @{}
+  foreach ($k in 'ConfigDir', 'ProjectsRoot', 'Projects', 'Model', 'AutoSwitch', 'SwitchAt', 'Protected', 'ManagerName', 'Ask', 'Yes', 'NoExe', 'ForceStatusLine', 'Launch') { if ($PSBoundParameters.ContainsKey($k)) { $fw[$k] = $PSBoundParameters[$k] } }
+  if (-not $fw.ContainsKey('ProjectsRoot')) { $fw['ProjectsRoot'] = Split-Path $InstallDir -Parent }   # same default as an install in $InstallDir
+  if ($WhatIfPreference) {
+    Write-Output "(預演)以下用暫存解壓版跑完整預演;正式安裝會放到 $InstallDir,路徑以那裡為準。"
+    & $kitSetup.FullName @fw -WhatIf
+    try { Remove-Item -LiteralPath $unz -Recurse -Force -WhatIf:$false } catch {}
+    exit 0
+  }
   if (-not (Test-Path $InstallDir)) { [void](New-Item -ItemType Directory -Path $InstallDir -Force) }
   Copy-Item (Join-Path $kitSetup.DirectoryName '*') $InstallDir -Recurse -Force
   try { Remove-Item -LiteralPath $unz -Recurse -Force } catch {}
   Write-Output "  已放到 $InstallDir"
-  $fw = @{}
-  foreach ($k in 'ConfigDir', 'ProjectsRoot', 'Projects', 'Model', 'AutoSwitch', 'SwitchAt', 'Protected', 'ManagerName', 'Ask', 'Yes', 'NoExe', 'ForceStatusLine', 'Launch') { if ($PSBoundParameters.ContainsKey($k)) { $fw[$k] = $PSBoundParameters[$k] } }
   & (Join-Path $InstallDir 'setup.ps1') @fw
   exit $LASTEXITCODE
 }
