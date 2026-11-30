@@ -6,6 +6,9 @@
 - **帳號接力**:一個帳號額度用完,自動換到下一個,視窗接著做。
 
 ## 快速開始
+**推薦:請 Claude 幫你裝。** 在空資料夾開 `claude`,貼上 [開始使用](docs/getting-started.md#讓-claude-幫你裝推薦) 裡的整段安裝指令,其餘它會做;只有登入、按允許這幾件事要你本人來。
+
+**自己裝**(有 git 時):
 ```
 git clone <butler-kit 的網址> C:\work\butler-kit
 ```
@@ -15,7 +18,7 @@ cd C:\work\butler-kit
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 ```
-沒有 git 的話,下載 `butler-kit-v0.1.0.zip`,解壓到 `C:\work`(目的地不要用預設的 `…\butler-kit-v0.1.0`),再從第二個指令開始。也可以請 Claude 幫你裝,見 [開始使用](docs/getting-started.md#讓-claude-幫你裝推薦)。
+只有 zip:`powershell -NoProfile -ExecutionPolicy Bypass -File <解壓出來的 setup.ps1> -Zip <zip 路徑> -Ask`,它會放到 `C:\work\butler-kit` 再安裝。
 詳細步驟看 [docs/getting-started.md](docs/getting-started.md)。
 
 ![管家控制台](docs/images/console.png)
