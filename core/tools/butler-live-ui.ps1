@@ -1311,6 +1311,7 @@ function Render {
     $jump = $null; if ($tgt) { $jump = { if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $tgt } else { FocusTask $tgt }; UpdateStageLabels }.GetNewClosure() }
     [void]$Kpis.Children.Add((KpiC $metric[0] $metric[1] $C.crit $jump $(if ($tgt) { "點一下停靠 $tgt" } else { '' })))
   }
+  if ($script:Upd -and $script:Upd.newer) { [void]$Kpis.Children.Add((KpiC "v$($script:Upd.latest)" '🆕 新版' $C.ok { UpdatePopup } "butler-kit 有新版 v$($script:Upd.latest)(目前 v$($script:Upd.current))。點一下看怎麼更新;不會自動下載或更新。")) }
   $closeBusy = @{}; if ($model.close) { foreach ($ci in $model.close) { if ($ci.closing -or $ci.manual -or ($script:AutoClose -and ($ci.cdAt -or $ci.cancelled))) { $closeBusy[[string]$ci.task] = $true } } }   # a window in a close flow keeps the full card (countdown / cancel button live there)
   if ($true) {
     [void]$Left.Children.Add((Sec '等你' $waiting.Count $(if ($waiting.Count) { '紅級優先,等最久在前' } else { '' })))
@@ -1465,6 +1466,36 @@ function RenderSig($m) {
 }
 # every 5 min run butler-usage.ps1 hidden so each account's last figures get saved even if nobody asks.
 function UsageSnap { $n = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:UsageSnapAt -and ($n - $script:UsageSnapAt) -lt 300) { return }; $script:UsageSnapAt = $n; Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-usage.ps1",'-Json' }
+# new-version notice: butler-update-check.ps1 runs hidden at most once a day (and again after the kit itself was updated) and
+# writes coordination\live\update-check.json; this only reads that file once a minute. It never downloads or installs anything.
+$UPDF = "$LIVE\update-check.json"; $script:Upd = $null; $script:UpdLookAt = 0; $script:UpdSpawnAt = 0
+function KitVersion { try { $f = "$PM\VERSION"; if ([IO.File]::Exists($f)) { return [IO.File]::ReadAllText($f).Trim() } } catch {}; return '' }
+function UpdateTick {
+  $n = NowEpoch; if ($n -lt $script:UpdLookAt) { return }; $script:UpdLookAt = $n + 60
+  if ($BUTLER.update_check -eq 'off') { if ($script:Upd) { $script:Upd = $null; ForceRender }; return }
+  $j = $null; try { if ([IO.File]::Exists($UPDF)) { $j = [IO.File]::ReadAllText($UPDF, $U8) | ConvertFrom-Json } } catch {}
+  $old = $(if ($script:Upd) { "$($script:Upd.latest)|$($script:Upd.newer)" } else { '' }); $script:Upd = $j
+  if ($j -and "$($j.latest)|$($j.newer)" -ne $old) { ForceRender }
+  $stale = (-not $j) -or (($n - [long]$j.checkedAt) -gt 86400) -or ([string]$j.current -ne (KitVersion))
+  if ($stale -and ($n - $script:UpdSpawnAt) -gt 21600) { $script:UpdSpawnAt = $n; Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-update-check.ps1" }
+}
+function UpdatePopup {
+  $u = $script:Upd; if (-not $u) { return }
+  $pp = Popup "butler-kit 新版 v$($u.latest)" 560; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB "目前 v$($u.current) → 最新 v$($u.latest)" 15 $C.fg $true))
+  $how = $(if ($u.source -eq 'git') { "怎麼更新:在$($MgrName)窗說「更新管家工具」。$($MgrName)會先列出這次的變更,你說可以才會更新。" } else { '怎麼更新:下載新版 zip,再跑 setup.ps1 -Zip <新 zip 的路徑>(說明見 docs\how-to\update.md)。' })
+  [void]$root.Children.Add((M (TB $how 13 $C.fg) 0 8 0 0))
+  if ($u.notes) {
+    $sv = New-Object Windows.Controls.ScrollViewer; $sv.MaxHeight = 260; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
+    $sv.Content = (TB ([string]$u.notes) 12.5 $C.dim); [void]$root.Children.Add($sv)
+  }
+  [void]$root.Children.Add((M (TB '這只是提醒,不會自動下載或更新。不想再收到:在 personal\butler.cfg 加一行 update_check=off。' 12 $C.dim) 0 10 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  $url = [string]$u.url
+  if ($url -match '^https://github\.com/') { [void]$row.Children.Add((Btn '看版本說明頁' { Start-Process $url }.GetNewClosure() $false 12)) }
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
 function Tick {
   try {
     if ([IO.File]::Exists($STOP)) { [IO.File]::Delete($STOP); $mini.Close(); $win.Close(); return }
@@ -1486,6 +1517,7 @@ function Tick {
       try { AutoAcct $m } catch { Flash "autoacct: $($_.Exception.Message)" $true }
     }
     try { if (Get-Command Mascot-Poll -ErrorAction SilentlyContinue) { Mascot-Poll } } catch {}
+    try { UpdateTick } catch {}
     MaybeSpawnCollector
   } catch {
     Flash "error: $($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" $true

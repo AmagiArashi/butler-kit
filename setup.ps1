@@ -22,8 +22,8 @@ param(
   [ValidateSet('', 'slack', 'mascot', 'codex', 'gemini')][string]$Addon = '', [switch]$Doctor, [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
-$VERSION = '0.1.0'
 $Root = $PSScriptRoot
+$VERSION = '0.0.0'; try { $VERSION = ([IO.File]::ReadAllText((Join-Path $Root 'VERSION'))).Trim() } catch {}   # 版本號只寫在 VERSION 檔(控制台的新版提醒也讀它)
 $RootPosix = '/' + $Root.Substring(0, 1).ToLower() + ($Root.Substring(2) -replace '\\', '/')   # C:\x\y -> /c/x/y(Git Bash 形式)
 $U8 = New-Object System.Text.UTF8Encoding($false)
 $PM = $Root; . (Join-Path $Root 'core\tools\butler-config.ps1')   # 目前的 personal\butler.cfg(沒有就是預設值)

@@ -11,6 +11,8 @@
 #   show_codex         on | off: Codex usage in the console (setup.ps1 -Addon codex turns it on; default: off)
 #   accounts_dir       saved account slots (default: %USERPROFILE%\.claude-accounts, or <claude_config_dir>-accounts when that is not the default)
 #   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
+#   update_check       on | off: the console looks for a newer butler-kit release once a day and only shows a notice (default: on)
+#   update_repo        owner/name of the repository the zip-install check asks GitHub about (default: the official repository)
 #   window_tag         tag added to window titles, " [tag]" (default: none for the default config folder, else its name, e.g. butlertest;
 #                      "none" turns it off)
 # Kept ASCII-only so PowerShell 5.1 reads it with any encoding; CJK defaults are built from code points.
@@ -24,6 +26,8 @@ function Read-ButlerCfg([string]$root) {
     auto_switch       = 'on'
     switch_at         = '100'
     show_codex        = 'off'
+    update_check      = 'on'
+    update_repo       = 'AmagiArashi/butler-kit'
   }
   $p = Join-Path $root 'personal\butler.cfg'
   try {
