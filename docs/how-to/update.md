@@ -2,22 +2,41 @@
 
 你的 `personal\`、任務資料、帳號都不會被動到。
 
-**怎麼知道有新版**:控制台上方出現「🆕 新版」時就是有新版,點它可以看版本說明和更新方法。控制台一天查一次,只提醒、不會自動更新;不想收到就在 `personal\butler.cfg` 加一行 `update_check=off`。(v0.1.0 沒有這個提醒,要先手動更新一次。)
+**怎麼知道有新版**:控制台上方出現「🆕 新版」。控制台一天查一次;不想收到就在 `personal\butler.cfg` 加一行 `update_check=off`。
+(v0.1.0 沒有這個功能,第一次要照下面「手動更新」做一次。)
 
-**開始前**
-- [ ] 沒有工作窗正在做事(更新後要重開)
+**大約需要**:2 分鐘
 
-**大約需要**:5 分鐘
+## 在控制台按「更新」(建議)
+1. 在「管家控制台」上方,點「🆕 新版」。
+   **做到了**:跳出「butler-kit 新版」小視窗,寫著目前版本和最新版本。
+2. (建議)按「看版本說明頁」,看一下這次改了什麼。
+3. 按「更新到 v<版本>」。
+   **做到了**:控制台下方顯示「更新中:…」;工作窗可以繼續開著。
+4. 等結果視窗跳出來。
+   **做到了**:「butler-kit 更新完成」,並寫出舊檔備份在哪裡。
+5. 按「現在重開控制台」(或「稍後再重開」,下次開控制台時就是新版)。
+   **做到了**:控制台關掉再自己打開;「🆕 新版」不見了。
 
-## 步驟
+已經開著的管家窗與工作窗不用關;之後新開的窗就是新版。
+
+**它做了什麼**
+- git 安裝:確認核心檔沒有被改過 → `git pull --ff-only` → 重新安裝 → 健檢。
+- zip 安裝:從版本頁下載 zip 和 `.sha256` → 核對 SHA256 與 zip 裡的版本號 → 把會被覆蓋的舊檔備份到 `tmp\update-backup\v<舊版>-<時間>\` → 放入新檔 → 重新安裝 → 健檢。
+- 任何一步失敗:下載或核對失敗什麼都不改;安裝失敗會自動退回舊版。結果視窗會寫原因,按「看紀錄」可以看完整紀錄(`tmp\update-<時間>.log`)。
+
+## 手動更新
+不知道是哪一種安裝:跑 `setup.ps1 -Doctor`,看「版本」那一列寫「git clone 安裝」還是「zip 安裝」。
+
+### git 安裝
 1. 在「終端機」(butler-kit 資料夾),下載新版本:
    ```
-   git pull
+   git pull --ff-only
    ```
    **做到了**:顯示更新了哪些檔,或「Already up to date.」。
 2. 在「終端機」,重新安裝(會沿用你的設定):
    ```
-   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Yes
    ```
    **做到了**:出現「完成。」。
 3. 在「終端機」,健康檢查:
@@ -25,31 +44,32 @@
    powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Doctor
    ```
    **做到了**:都是 PASS。
-4. 關掉控制台和管家窗,再開一次:
+4. 關掉控制台再開一次:
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-manager.ps1
    ```
 
-## 用 zip 安裝的怎麼更新
-不知道是哪一種:跑 `setup.ps1 -Doctor`,看「版本」那一列寫「git clone 安裝」還是「zip 安裝」。
-
-1. 下載新版的 `butler-kit-v<版本>.zip`。
-2. 關掉控制台和所有用這套工具開的窗。
-3. 在「終端機」(butler-kit 資料夾),用新 zip 更新(會解壓到這個資料夾、蓋掉舊檔,再重新安裝):
+### zip 安裝
+1. 到 [Releases](https://github.com/AmagiArashi/butler-kit/releases/latest) 下載新版的 `butler-kit-v<版本>.zip`。
+2. 在「終端機」(butler-kit 資料夾),用新 zip 更新(會解壓到這個資料夾、蓋掉舊檔,再重新安裝;你的設定照舊):
    ```
-   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Zip <新 zip 的路徑> -InstallDir C:\work\butler-kit
+   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Zip <新 zip 的路徑> -InstallDir <butler-kit 資料夾> -Yes
    ```
    **做到了**:出現「完成。」;`personal\`、任務資料都還在(它們不在 zip 裡,不會被蓋掉)。
-4. 在「終端機」,健檢:
+3. 在「終端機」,健檢:
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Doctor
    ```
    **做到了**:「版本」那一列是新版本,其他都是 PASS。
+4. 關掉控制台再開一次(同上)。
 
 ## 出問題了?
-- zip 安裝的人跑 `git pull` 會出現「not a git repository」→ 照上面「用 zip 安裝的怎麼更新」做
-- `git pull` 說有本機改動 → 你改過核心檔。個人化請放 `personal\`;不確定就請管家看
+- 「butler-kit 資料夾裡有改過的核心檔」→ 你改過核心檔。個人化請放 `personal\`;不確定就請管家看,處理完再按一次更新
+- 「git pull 沒有成功」→ 這個資料夾有不在遠端的 commit;請管家看 `git status`
+- 「SHA256 不同」「VERSION 和版本標籤不同」→ 下載不完整或版本頁有問題,什麼都沒改;稍後再試,或改用手動更新
+- 「健檢有 FAIL」→ 照健檢表說明處理,或看[疑難排解](../troubleshooting.md)
+- 想退回舊版:zip 安裝把 `tmp\update-backup\v<舊版>-<時間>\` 裡的檔案複製回 butler-kit 資料夾,再跑 `setup.ps1 -Yes`;git 安裝照結果視窗寫的 commit `git checkout` 回去,再跑 `setup.ps1 -Yes`
 - 新功能說明:[CHANGELOG](../../CHANGELOG.md)
 
 ## 下一步
-- 也可以在管家分頁打 `/butler-update`,讓管家帶你做
+- 也可以在管家分頁說「更新管家工具」(`/butler-update`),讓管家帶你做

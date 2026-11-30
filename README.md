@@ -67,4 +67,4 @@ git config --local user.email <ID>+<帳號>@users.noreply.github.com
 ```
 git config --local core.hooksPath .githooks
 ```
-`.githooks` 會擋下作者 / 提交者信箱不是 GitHub noreply 的 commit 與 push。版本紀錄見 [CHANGELOG](CHANGELOG.md)。
+`.githooks` 會擋下作者 / 提交者信箱不是 GitHub noreply 的 commit 與 push。版本紀錄見 [CHANGELOG](CHANGELOG.md);發版步驟見 [發版](docs/reference/release.md)。

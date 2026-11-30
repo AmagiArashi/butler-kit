@@ -1,8 +1,9 @@
 # 資安風險與注意事項
 
 butler-kit 會在你的電腦上自動做很多事(掛 hook、換帳號登入、轉傳 Slack 訊息)。這份列出每一項的風險、目前怎麼防,以及你要注意什麼。
-自我檢查:程式裡沒有下載或動態執行外部程式碼。對外連線只有兩種:
-- **新版本提醒**(預設開):控制台一天查一次有沒有新版。git 安裝用你自己的 git 登入跑 `git ls-remote --tags origin`;zip 安裝匿名查一次 `https://api.github.com/repos/<update_repo>/releases/latest`。只讀版本號與版本說明,不送出任何個人資料,也不下載、不更新。在 `personal\butler.cfg` 加 `update_check=off` 就不再連線。
+自我檢查:除了你親手按下的「更新」,程式不會下載或執行外部程式碼。對外連線有三種:
+- **新版本提醒**(預設開):控制台一天查一次有沒有新版。git 安裝用你自己的 git 登入跑 `git ls-remote --tags origin`;zip 安裝匿名查一次 `https://api.github.com/repos/<update_repo>/releases/latest`。只讀版本號與版本說明,不送出任何個人資料。在 `personal\butler.cfg` 加 `update_check=off` 就不再連線。
+- **一鍵更新**(只有你按「更新」時):git 安裝跑 `git pull --ff-only`;zip 安裝從 `update_repo` 的 GitHub Release 下載 `butler-kit-v<版本>.zip` 與 `.zip.sha256`,SHA256 和 zip 裡的版本號都對上才安裝。在 `personal\butler.cfg` 加 `update_install=off` 就不提供這顆按鈕。
 - **Slack 附屬功能**:連 `https://slack.com/api/`,只有你打開它才會連。
 
 ## 風險清單
@@ -20,11 +21,13 @@ butler-kit 會在你的電腦上自動做很多事(掛 hook、換帳號登入、
 | 10 | 安裝時在本機編 exe | `setup.ps1` 用 Windows 內建的 `csc.exe` 編 `core\tools\*.cs` | 原始碼被改,編出來的程式也會被改 | 只編本資料夾裡的原始碼;不附預先編好的 exe | 同第 5 項 |
 | 11 | 個人資料進到 git | `personal\`、任務資料、`coordination\` | 帳號名、路徑、公司名被公開 | 已列在 `.gitignore`;維護者的 `.githooks` 擋非 noreply 信箱 | 不要用 `git add -A` 加檔;commit 前看一下 `git status` |
 | 12 | 截圖、log 外流個人資訊 | 回報問題、說明書截圖 | 帳號 email、使用者名稱、專案名被看到 | 說明書截圖只用假資料 | 貼 log 或截圖前,先遮掉 email、使用者名稱、公司與專案名 |
+| 13 | 一鍵更新下載並執行新版程式 | 控制台「更新」→ `core\tools\butler-update.ps1` | 發版的 GitHub 帳號被盜、放上惡意版本時,按下更新就會裝進來 | 只在你按的時候做;zip 要和同一個 Release 的 `.sha256` 一致、zip 裡的 `VERSION` 要和標籤一致;先備份被覆蓋的檔案,失敗自動還原。**SHA256 只能防下載不完整或檔案在傳輸中被換掉,防不了發版帳號本身被盜**(那種情況 zip 和 `.sha256` 會一起被換) | 重要環境先看版本說明頁、確認改了什麼再按;不想要一鍵更新就設 `update_install=off`,改用[手動更新](../how-to/update.md) |
 
 ## 定期檢查
 | 多久 | 做什麼 |
 |---|---|
-| 每次更新後 | 跑 `setup.ps1 -Doctor`;看一下 `git log` 這次改了什麼 |
+| 每次更新前 | 看版本說明頁(控制台「看版本說明頁」)這次改了什麼 |
+| 每次更新後 | 一鍵更新會自己跑健檢;手動更新要跑 `setup.ps1 -Doctor`。舊檔備份在 `tmp\update-backup\`,確認沒問題後可以刪 |
 | 每個月 | 看 `coordination\live\accounts\switch.log`,確認換帳號都是你預期的;Slack 白名單只剩你自己 |
 | 不用某個功能時 | 關掉它(Slack 傳話、推手機、自動切換),或用 `setup.ps1 -Uninstall` 整個拿掉 |
 | 懷疑 token 或登入外流 | Slack App 重新產生 token;Claude 帳號登出再登入;刪掉 `<設定資料夾>-accounts` 裡那個帳號再重加 |

@@ -2,6 +2,8 @@
 name: butler-update
 description: 更新 butler-kit 到新版本(保留 personal 與執行資料)。git clone 與 zip 安裝都適用。口語同義:「更新管家工具」。
 ---
+**最簡單**:請 user 在控制台點「🆕 新版」→「更新到 v…」(兩種安裝都適用,按了才做,失敗自動還原)。user 要管家代跑時,**先問 user**,拿到同意再跑 `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-update.ps1 -Print`,把結果與備份位置回報給 user。下面是手動流程。
+
 0. **先看是哪種安裝**:本資料夾有沒有 `.git\`(`Test-Path .git`)。**沒有 = zip 安裝**,不要跑任何 git 指令(會報 not a git repository),直接走下面「zip 安裝」。
 
 ## git clone 安裝
@@ -12,7 +14,7 @@ description: 更新 butler-kit 到新版本(保留 personal 與執行資料)。g
 ## zip 安裝
 1. 告訴 user 目前版本(`setup.ps1 -Doctor` 的「版本」列,或 `CHANGELOG.md` 第一個版本號),請 user 自己下載新版 zip(管家不代下載)。
 2. 請 user 先關掉控制台與所有用這套工具開的窗。
-3. 把新 zip **解壓到同一個資料夾、覆蓋舊檔**(zip 裡最上層是 `butler-kit\`,解壓到它的上一層)。`personal\`、任務資料、`coordination\` 不在 zip 裡,不會被蓋掉。
+3. 用新 zip 覆蓋更新:`setup.ps1 -Zip <新 zip> -InstallDir <本資料夾> -Yes`(會沿用 `personal\butler.cfg`)。`personal\`、任務資料、`coordination\` 不在 zip 裡,不會被蓋掉。
 4. 重跑 `setup.ps1`(不帶參數即沿用 `personal\butler.cfg`)與 `setup.ps1 -Doctor`;版本列應顯示新版本。
 - 新版刪掉的舊檔會留在資料夾裡,通常無害;要乾淨就解壓到新資料夾,再把舊資料夾的 `personal\`、`coordination\`、`tasks\`、`reports\`、任務板檔搬過去(搬之前先問 user)。
 

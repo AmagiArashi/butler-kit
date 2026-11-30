@@ -21,7 +21,7 @@
 | `personal\` | 你的設定、專案清單、個人規則 | setup.ps1 |
 | `TASK_BOARD.md` 等任務板、`tasks\`、`reports\` | 你的任務資料 | 管家 |
 | `coordination\` | 視窗之間的訊息、心跳、帳號設定 | 工具執行時 |
-| `tmp\`、`logs_drop\` | 暫存、log | 工具執行時 |
+| `tmp\`、`logs_drop\` | 暫存、log;一鍵更新的舊檔備份 `tmp\update-backup\` 與紀錄 `tmp\update-*.log` 也在這裡 | 工具執行時 |
 | `.claude\` | 安裝進來的 skills 與專案設定 | setup.ps1 |
 | `*.exe` | 安裝時編的程式 | setup.ps1 |
 
