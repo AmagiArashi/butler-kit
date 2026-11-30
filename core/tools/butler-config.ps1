@@ -1,0 +1,68 @@
+# butler-config.ps1 - one place for the personal settings every butler-kit tool reads.
+# Dot-source it after $PM is set:   . "$PM\core\tools\butler-config.ps1"
+# Gives $BUTLER (hashtable) and $MgrName (the manager window name = its title and task id).
+# Settings file: <kit root>\personal\butler.cfg, one "key=value" per line, '#' starts a comment. Written by setup.ps1.
+#   manager_name       manager window name (default: the two CJK characters for "manager")
+#   default_model      model for new windows when nobody picks one (default: opus)
+#   claude_config_dir  Claude Code settings folder (default: %USERPROFILE%\.claude); windows get CLAUDE_CONFIG_DIR
+#   projects_root      folder that holds your projects (used by setup / open-worker)
+#   auto_switch        on | off: swap accounts automatically when one is used up (default: on)
+#   switch_at          percent of the 5h / 7d window that counts as used up (default: 100)
+#   accounts_dir       saved account slots (default: %USERPROFILE%\.claude-accounts, or <claude_config_dir>-accounts when that is not the default)
+#   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
+#   window_tag         tag added to window titles, " [tag]" (default: none for the default config folder, else its name, e.g. butlertest;
+#                      "none" turns it off)
+# Kept ASCII-only so PowerShell 5.1 reads it with any encoding; CJK defaults are built from code points.
+if (-not $PM) { $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
+function Read-ButlerCfg([string]$root) {
+  $c = [ordered]@{
+    manager_name      = [string]([char]0x7BA1) + [string]([char]0x5BB6)
+    default_model     = 'opus'
+    claude_config_dir = ''
+    projects_root     = ''
+    auto_switch       = 'on'
+    switch_at         = '100'
+  }
+  $p = Join-Path $root 'personal\butler.cfg'
+  try {
+    if ([IO.File]::Exists($p)) {
+      foreach ($l in [IO.File]::ReadAllLines($p, [Text.Encoding]::UTF8)) {
+        $l = ($l -replace '^\s*#.*$', '').Trim(); $i = $l.IndexOf('='); if ($i -le 0) { continue }
+        $k = $l.Substring(0, $i).Trim(); $v = $l.Substring($i + 1).Trim()
+        if ($v) { $c[$k] = $v }
+      }
+    }
+  } catch {}
+  $home0 = Join-Path $env:USERPROFILE '.claude'
+  if (-not $c.claude_config_dir) { $c.claude_config_dir = $home0 }
+  $d = ([Environment]::ExpandEnvironmentVariables([string]$c.claude_config_dir)).TrimEnd('\', '/')
+  try { $d = [IO.Path]::GetFullPath($d) } catch {}
+  $c.claude_config_dir = $d
+  # Claude Code keeps .claude.json in the home folder only when CLAUDE_CONFIG_DIR is unset; with it set, everything is inside that folder.
+  $c.claude_default = ($d -ieq $home0)
+  $c.claude_json = $(if ($c.claude_default) { Join-Path $env:USERPROFILE '.claude.json' } else { Join-Path $d '.claude.json' })
+  $c.claude_cred = Join-Path $d '.credentials.json'
+  $c.claude_sessions = Join-Path $d 'sessions'
+  $c.claude_settings = Join-Path $d 'settings.json'
+  # saved account slots and protected-account config dirs sit next to the config folder, so a test install never touches the real ones
+  if (-not $c.accounts_dir) { $c.accounts_dir = $(if ($c.claude_default) { Join-Path $env:USERPROFILE '.claude-accounts' } else { "$d-accounts" }) }
+  if (-not $c.special_root) { $c.special_root = $(if ($c.claude_default) { Join-Path $env:USERPROFILE '.claude-special' } else { "$d-special" }) }
+  # window_tag: two installs on one machine (e.g. a test install) both have a manager window with the same name; the console finds
+  # windows by title, so a non-default install tags its window titles " [tag]" and only looks for its own tag
+  if (-not $c.Contains('window_tag') -or $null -eq $c.window_tag) { $c.window_tag = '' }
+  if (-not $c.window_tag -and -not $c.claude_default) { $c.window_tag = ((Split-Path $d -Leaf) -replace '^\.?claude-?', '' -replace '[^A-Za-z0-9_-]', '') ; if (-not $c.window_tag) { $c.window_tag = 'alt' } }
+  if ($c.window_tag -eq 'none') { $c.window_tag = '' }
+  return $c
+}
+# Windows opened by butler-* must use the same config folder: set CLAUDE_CONFIG_DIR only when it is not the default one.
+function Set-ButlerClaudeEnv { if ($BUTLER.claude_default) { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:CLAUDE_CONFIG_DIR = $BUTLER.claude_config_dir } }
+# Window titles this install sets, and the regex the console uses to find one of its windows by task (or the manager name).
+function Butler-Title([string]$t) { if ($BUTLER.window_tag) { return "$t [$($BUTLER.window_tag)]" }; return $t }
+function Butler-TitlePattern([string]$task) {
+  $console = [string]([char]0x63A7) + [string]([char]0x5236) + [string]([char]0x53F0)   # the console's own windows are never targets
+  $core = if ($task -eq $MgrName) { '(?!.*' + $console + ')(^|.*\s)' + [regex]::Escape($MgrName) } else { '(^|.*\s)' + [regex]::Escape($task) + '(\s|$)' }
+  $own = if ($BUTLER.window_tag) { '(?=.*\[' + [regex]::Escape($BUTLER.window_tag) + '\]\s*$)' } else { '(?!.*\[[A-Za-z0-9_-]+\]\s*$)' }
+  return '^' + $own + $core
+}
+$BUTLER = Read-ButlerCfg $PM
+$MgrName = [string]$BUTLER.manager_name

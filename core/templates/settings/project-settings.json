@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cmd /c echo [BOOT] 執行 CLAUDE.md 開機程序:讀 ACTIVE_WINDOWS+coordination/status 報在飛現況、reports/inbox 未收數、PENDING Open、VALIDATION_QUEUE 摘要,並重掛 Monitor(盯 reports/inbox + coordination/requests)。"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh ArchiveGuard",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

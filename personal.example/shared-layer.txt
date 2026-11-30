@@ -1,0 +1,2 @@
+# label=glob   (glob is matched against the edited file path with forward slashes)
+# Common=*/Common/*

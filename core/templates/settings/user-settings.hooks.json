@@ -1,0 +1,106 @@
+{
+  "_comment": "setup.ps1 merges these into %USERPROFILE%\\.claude\\settings.json (hooks + statusLine) after a backup; {PM_POSIX} = kit root in Git Bash form, e.g. /c/tools/butler-kit",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh SessionStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh UserPromptSubmit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh Stop",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "idle_prompt|permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh Notification",
+            "timeout": 20,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh PostToolUse",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh PostToolUseFailure",
+            "timeout": 10,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". {PM_POSIX}/core/tools/butler-hook.sh SessionEnd"
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": ". {PM_POSIX}/core/tools/butler-statusline.sh",
+    "refreshInterval": 30
+  }
+}

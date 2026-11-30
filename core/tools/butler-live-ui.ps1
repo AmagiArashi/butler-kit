@@ -1,0 +1,1511 @@
+﻿# butler-live-ui.ps1 - PM live control panel as a native WPF window . No browser.
+# v4 direction A; actions retained from v3: the panel is an OPERATING surface for three actions only —
+#   切到該窗 (Win32 SetForegroundWindow by window title), notes to a window (coordination/live/<sid>.note, delivered by the
+#   UserPromptSubmit hook on the window's next prompt; written by the preview / close flows and the Slack addon). No 留言 / 交辦 buttons (v0.1.0). It never types into a window and never opens a new task window (manager gate stays).
+# Reuses the data layer of butler-live.ps1 (dot-sourced: functions only); Build fills $script:Model every tick.
+# Launched by core/tools/butler-live.exe (csc-compiled stub) or directly:
+#   powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File butler-live-ui.ps1
+# Saved as UTF-8 WITH BOM (PowerShell 5.1).
+param([int]$Interval = 5)
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, UIAutomationClient, UIAutomationTypes
+. "$PSScriptRoot\butler-live.ps1"
+$PIDF = "$PM\tmp\butler-live-ui.pid"; $MODEF = "$PM\tmp\butler-live-ui.mode"; $REQDIR = "$PM\coordination\requests"
+if ([IO.File]::Exists($PIDF)) { $op = ([IO.File]::ReadAllText($PIDF).Trim()) -as [int]; if ($op -and $op -ne $PID) { try { $null = [Diagnostics.Process]::GetProcessById($op); exit 0 } catch {} } }   # single instance
+[IO.File]::WriteAllText($PIDF, "$PID")
+
+# ---- Win32: find a top-level window by title and bring it to front (each wt worker is its own window, title = T id) ----
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text.RegularExpressions;
+public static class PmWin {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static List<KeyValuePair<long,string>> Find(string pattern) {
+    var re = new Regex(pattern); var o = new List<KeyValuePair<long,string>>();
+    EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; int n = GetWindowTextLength(h); if (n == 0) return true;
+      var sb = new StringBuilder(n + 1); GetWindowText(h, sb, n + 1); var t = sb.ToString();
+      if (re.IsMatch(t)) o.Add(new KeyValuePair<long,string>(h.ToInt64(), t)); return true; }, IntPtr.Zero);
+    return o; }
+  public static List<long> FindClass(string cls) {   // e.g. CASCADIA_HOSTING_WINDOW_CLASS = Windows Terminal
+    var o = new List<long>();
+    EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); GetClassName(h, sb, 256); if (sb.ToString() == cls) o.Add(h.ToInt64()); return true; }, IntPtr.Zero);
+    return o; }
+  public static bool Focus(long hwnd) {
+    var h = new IntPtr(hwnd); if (IsIconic(h)) ShowWindow(h, 9);
+    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);   // Alt tap: lets a non-foreground process take the foreground
+    return SetForegroundWindow(h); }
+}
+'@
+
+# palette and shapes follow the layout mock-up
+$C = @{ bg = '#14171c'; sur = '#1c2128'; sur2 = '#232a33'; line = '#2e3640'; fg = '#e6e9ee'; dim = '#8a93a2'; orange = '#e08a3a'; ok = '#57b97a'; warn = '#e0b341'; crit = '#e8634f'; info = '#5aa9e6'; top = '#14171c'; btn = '#232a33'; btnH = '#2e3742'; pri = '#5aa9e6'; priH = '#7dbdf0'; mgr = '#1c2128'; mgrL = '#2e3640' }
+function Br($hex) { return [Windows.Media.BrushConverter]::new().ConvertFromString($hex) }
+function TB($text, $size = 13, $color = $C.fg, $bold = $false, $wrap = $true) {
+  $t = New-Object Windows.Controls.TextBlock; $t.Text = [string]$text; $t.FontSize = $size; $t.Foreground = (Br $color); if ($bold) { $t.FontWeight = 'Bold' }
+  if ($wrap) { $t.TextWrapping = 'Wrap' } else { $t.TextTrimming = 'CharacterEllipsis' }; return $t
+}
+function Box($bg, $border, $radius = 8, $pad = '10,8') {
+  $b = New-Object Windows.Controls.Border; $b.Background = (Br $bg); $b.BorderBrush = (Br $border); $b.BorderThickness = [Windows.Thickness]::new(1); $b.CornerRadius = [Windows.CornerRadius]::new([double]$radius)
+  $pp = $pad -split ','; $b.Padding = [Windows.Thickness]::new([double]$pp[0], [double]$pp[1], [double]$pp[0], [double]$pp[1]); return $b
+}
+function Col($g, $star) { $cd = New-Object Windows.Controls.ColumnDefinition; if ($star) { $cd.Width = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star) } else { $cd.Width = [Windows.GridLength]::Auto }; [void]$g.ColumnDefinitions.Add($cd) }
+function VStack() { $s = New-Object Windows.Controls.StackPanel; $s.Orientation = 'Vertical'; return $s }
+function HStack() { $s = New-Object Windows.Controls.StackPanel; $s.Orientation = 'Horizontal'; return $s }
+function Wrap() { $w = New-Object Windows.Controls.WrapPanel; $w.Orientation = 'Horizontal'; return $w }
+function M($el, $l, $t, $r, $b) { $el.Margin = [Windows.Thickness]::new($l, $t, $r, $b); return $el }
+function H2($text, $sub = '') { $s = HStack; [void]$s.Children.Add((M (TB $text.ToUpper() 13 $C.fg $true) 0 14 0 6)); if ($sub) { [void]$s.Children.Add((M (TB $sub 12 $C.dim) 8 15 0 6)) }; return $s }   # A2: section headers readable
+function Chip($g) {
+  $c = ProjectColor $g; $n = $projects[$g]; if ($n -eq '待填') { $n = '' }; $txt = $g; if ($n) { $txt += "  $n" }
+  $b = Box 'Transparent' $c 3 '6,0'; $b.Child = (TB $txt 11 $c $false $false); $b.VerticalAlignment = 'Center'; return $b
+}
+function Pill($text, $color) { $b = Box 'Transparent' $color 3 '6,0'; $b.Child = (TB $text 11 $color $false $false); $b.VerticalAlignment = 'Center'; $b.Margin = [Windows.Thickness]::new(0, 0, 6, 0); return $b }
+function Dot($color, $glow = $false) { $e = New-Object Windows.Shapes.Ellipse; $e.Width = 9; $e.Height = 9; $e.Fill = (Br $color); $e.VerticalAlignment = 'Center'; if ($glow) { $g = New-Object Windows.Media.Effects.DropShadowEffect; $g.Color = [Windows.Media.ColorConverter]::ConvertFromString($color); $g.BlurRadius = 8; $g.ShadowDepth = 0; $e.Effect = $g }; return $e }
+function StateColor($st) { switch ($st) { 'busy' { $C.info } 'waiting' { $C.warn } 'idle' { $C.warn } default { '#4a5160' } } }
+function Kpi($val, $label, $color = $C.fg, $sub = '') {
+  $b = Box $C.sur $C.line 8 '10,4'; $b.MinWidth = 72; $b.Margin = [Windows.Thickness]::new(6, 0, 0, 0)
+  $v = VStack; $t1 = TB $val 22 $color $true; $t1.HorizontalAlignment = 'Center'; $t2 = TB $label 12 $C.dim; $t2.HorizontalAlignment = 'Center'; [void]$v.Children.Add($t1); [void]$v.Children.Add($t2)
+  if ($sub) { $t3 = TB $sub 10 $C.dim $false $false; $t3.HorizontalAlignment = 'Center'; [void]$v.Children.Add($t3) }
+  $b.Child = $v; return $b
+}
+function Bar($pct) {
+  $bg = Box '#262a34' '#262a34' 3 '0,0'; $bg.Height = 6; $bg.Margin = [Windows.Thickness]::new(0, 6, 0, 2)
+  $col = $C.info; if ($pct -ge 85) { $col = $C.crit } elseif ($pct -ge 60) { $col = $C.warn }
+  $g = New-Object Windows.Controls.Grid; $fg = Box $col $col 3 '0,0'; $fg.HorizontalAlignment = 'Left'; $fg.Height = 6
+  $g.Add_SizeChanged({ param($s, $e) $s.Children[0].Width = [math]::Max(0, $s.ActualWidth * ([math]::Min(100, $pct) / 100.0)) }.GetNewClosure())
+  [void]$g.Children.Add($fg); $bg.Child = $g; return $bg
+}
+# Border-based button (consistent dark look; WPF Button's hover chrome is light). $click is a scriptblock.
+function Btn($text, $click, $primary = $false, $size = 11) {
+  $bg = $C.btn; $hb = $C.btnH; $bd = $C.line; $tc = $C.fg; if ($primary) { $bg = $C.pri; $hb = $C.priH; $bd = $C.pri; $tc = '#0c1622' }
+  $pad = '9,2'; if ($size -ge 12) { $pad = '10,3' }
+  $b = Box $bg $bd 4 $pad; $b.Child = (TB $text $size $tc $primary $false); $b.Cursor = [Windows.Input.Cursors]::Hand; $b.Margin = [Windows.Thickness]::new(6, 0, 0, 0); $b.VerticalAlignment = 'Center'
+  $b.Add_MouseEnter({ param($s, $e) $s.Background = (Br $hb) }.GetNewClosure()); $b.Add_MouseLeave({ param($s, $e) $s.Background = (Br $bg) }.GetNewClosure())
+  $b.Add_MouseLeftButtonDown({ param($sender, $e) $e.Handled = $true }.GetNewClosure())
+  $b.Add_MouseLeftButtonUp({ param($sender, $e) $e.Handled = $true; try { & $click } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure()); return $b
+}
+function Flash($text, $bad = $false) { $script:flash = $text; $script:flashAt = Get-Date; $script:flashBad = $bad; if ($Msg) { $Msg.Text = $text; $Msg.Foreground = (Br $(if ($bad) { $C.crit } else { $C.ok })) } }
+
+# ---- the three actions ----
+function FocusTry($hwnd) {   # Windows sometimes refuses the first SetForegroundWindow; one retry fixes most cases
+  $ok = [PmWin]::Focus($hwnd); if (-not $ok) { Start-Sleep -Milliseconds 150; $ok = [PmWin]::Focus($hwnd) }; return $ok
+}
+function FocusTask($task) {
+  $pat = Butler-TitlePattern $task   # only this install's windows (window_tag), see butler-config.ps1
+  # 0) the background worker keeps a title -> hwnd/tab map, so even a non-selected tab is found without scanning here
+  $map = $null; try { $map = $script:Worker.Shared.WinMap } catch {}
+  if ($map) {
+    foreach ($k in @($map.Keys)) {
+      if ($k -notmatch $pat) { continue }
+      $e = $map[$k]
+      if ($e.tab) {
+        try { $tabCond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $k)
+          $ae = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$e.hwnd); $tb = $ae.FindFirst([Windows.Automation.TreeScope]::Descendants, $tabCond)
+          if ($tb) { $tb.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() } } catch {}
+      }
+      $ok = FocusTry $e.hwnd; if ($ok) { Flash "已切到「$k」" } else { Flash "Windows 拒絕把「$k」拉到前景(只閃工作列);再按一次。" $true }; return
+    }
+  }
+  # 1) fast path: the task is the active tab, so it is the window title (each wt worker is usually its own window)
+  $hits = [PmWin]::Find($pat)
+  if ($hits.Count) { $ok = FocusTry $hits[0].Key; if ($ok) { Flash "已切到「$($hits[0].Value)」" } else { Flash "Windows 只閃了工作列(「$($hits[0].Value)」);再按一次。" $true }; return }
+  # 2) slow path (~1 s/window): the task is a non-selected TAB inside some Windows Terminal window -> UI Automation selects it
+  $tabCond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
+  foreach ($hw in [PmWin]::FindClass('CASCADIA_HOSTING_WINDOW_CLASS')) {
+    try { $ae = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hw) } catch { continue }
+    foreach ($tb in $ae.FindAll([Windows.Automation.TreeScope]::Descendants, $tabCond)) {
+      $nm = $tb.Current.Name; if ($nm -notmatch $pat) { continue }
+      try { $tb.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch {}
+      $ok = [PmWin]::Focus($hw); Flash "已切到分頁「$nm」$(if (-not $ok) { '(Windows 只閃了工作列,再按一次)' })" (-not $ok); return
+    }
+  }
+  Flash "找不到標題或分頁含「$task」的視窗:可能已關閉。" $true
+}
+function WriteNote($s, $text) {
+  $text = ([string]$text).Trim() -replace '[\r\n]+', ' '; if (-not $text) { return }
+  [IO.File]::AppendAllText("$LIVE\$($s.sid).note", "$(NowEpoch)|$text`n", $U8)
+  if ($s.watcher -eq 'live') { Flash "已即時送進 $($s.task):「$text」— 該窗的 watcher 幾秒內會把它推進對話(閒置中也會收到)。" }
+  else { Flash "已留言給 $($s.task):「$text」— 該窗還沒有 watcher(舊窗要等它下一回合結束才會長出來),這則會在它下一句 prompt 帶入。" }
+}
+function Popup($title, $width = 560) {
+  $p = New-Object Windows.Window; $p.Title = $title; $p.Width = $width; $p.SizeToContent = 'Height'; $p.Owner = $win; $p.WindowStartupLocation = 'CenterOwner'; $p.Background = (Br $C.bg); $p.Foreground = (Br $C.fg); $p.FontFamily = $win.FontFamily; $p.FontSize = 13; $p.ResizeMode = 'NoResize'; $p.ShowInTaskbar = $false
+  $root = VStack; $root.Margin = [Windows.Thickness]::new(16, 12, 16, 14); $p.Content = $root; return @{ win = $p; root = $root }
+}
+function TextInput($placeholder) {
+  $t = New-Object Windows.Controls.TextBox; $t.MinHeight = 56; $t.TextWrapping = 'Wrap'; $t.AcceptsReturn = $true; $t.Background = (Br '#0b0d12'); $t.Foreground = (Br $C.fg); $t.BorderBrush = (Br '#3a4654'); $t.Padding = [Windows.Thickness]::new(8, 6, 8, 6); $t.FontSize = 13; $t.CaretBrush = (Br $C.fg); $t.ToolTip = $placeholder; return $t
+}
+
+# ---- Persistent window skeleton: Stage is created exactly once. ----
+$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="$($MgrName)控制台" Width="1400" Height="860" MinWidth="1000" MinHeight="540" Background="$($C.bg)" Foreground="$($C.fg)" FontFamily="Microsoft JhengHei UI, Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen">
+ <DockPanel>
+  <Border DockPanel.Dock="Top" Padding="14,5" BorderBrush="$($C.line)" BorderThickness="0,0,0,1">
+   <DockPanel><StackPanel Name="TopActions" DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right"/>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="$($MgrName)控制台" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/><StackPanel Name="Kpis" Orientation="Horizontal" VerticalAlignment="Center"/><TextBlock Name="Clock" Foreground="$($C.dim)" FontSize="11" VerticalAlignment="Center" Margin="12,0,0,0"/></StackPanel>
+   </DockPanel>
+  </Border>
+  <Border DockPanel.Dock="Bottom" Height="28" Background="$($C.sur)" BorderBrush="$($C.line)" BorderThickness="0,1,0,0" ToolTip="📡 即時送達；其餘留言於下一句帶入。留言不構成授權。">
+   <DockPanel LastChildFill="True"><TextBlock Name="Foot" DockPanel.Dock="Right" FontSize="12" Foreground="$($C.dim)" Margin="12,0,14,0" VerticalAlignment="Center"/>
+    <StackPanel Name="Pills" Orientation="Horizontal" ClipToBounds="True" Margin="6,0,0,0"/>
+   </DockPanel>
+  </Border>
+  <Border DockPanel.Dock="Bottom" Background="$($C.sur)" BorderBrush="$($C.line)" BorderThickness="0,1,0,0"><WrapPanel Name="Accts" ItemHeight="32" Margin="4,0,4,0"/></Border>
+  <TextBlock Name="Msg" DockPanel.Dock="Bottom" Foreground="$($C.ok)" FontSize="12" Margin="14,2" TextWrapping="Wrap"/>
+  <Grid><Grid.ColumnDefinitions><ColumnDefinition Name="RailWidth" Width="320" MinWidth="300"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border BorderBrush="$($C.line)" BorderThickness="0,0,1,0"><ScrollViewer Name="RailScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Name="Left" Margin="10,6,10,10"/></ScrollViewer></Border>
+   <DockPanel Grid.Column="1" Margin="8,8,8,6">
+    <Border DockPanel.Dock="Top" Height="72" Background="$($C.sur)" BorderBrush="$($C.line)" BorderThickness="1" Padding="14,0" Margin="0,0,0,6">
+     <DockPanel LastChildFill="True">
+      <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="14,0,0,0"><StackPanel Name="CtxBtns" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6"/><StackPanel Name="StageActions" Orientation="Horizontal" HorizontalAlignment="Right"/></StackPanel>
+      <StackPanel Name="CtxWho" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <StackPanel VerticalAlignment="Center"><TextBlock Name="StageHeading" FontSize="14" TextWrapping="Wrap" MaxHeight="42" LineHeight="21" TextTrimming="CharacterEllipsis"/><TextBlock Name="CtxMeta" FontSize="11.5" Foreground="$($C.dim)" TextTrimming="CharacterEllipsis"/></StackPanel>
+     </DockPanel>
+    </Border>
+    <StackPanel Name="Occupy" DockPanel.Dock="Top" Margin="0,0,0,4"/>
+    <TextBlock Name="StageBelow" DockPanel.Dock="Bottom" Text="請在任務視窗內親自回覆。" FontSize="11" Foreground="$($C.dim)" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+    <Border Name="Stage" Background="#0b0d10" BorderBrush="$($C.line)" BorderThickness="1" MinHeight="180">
+     <Grid IsHitTestVisible="False"><TextBlock Name="StageCorner" Text="點左側任一張卡，把那個視窗停靠到這裡" Foreground="$($C.dim)" Margin="18,16" VerticalAlignment="Top" TextWrapping="Wrap"/>
+      <TextBlock Text="停靠範圍" Foreground="$($C.dim)" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="18,16"/>
+     </Grid>
+    </Border>
+   </DockPanel>
+  </Grid>
+ </DockPanel>
+</Window>
+"@
+$win = [Windows.Markup.XamlReader]::Parse($xaml)
+$Left = $win.FindName('Left'); $Kpis = $win.FindName('Kpis'); $Foot = $win.FindName('Foot'); $ClockT = $win.FindName('Clock'); $Msg = $win.FindName('Msg')
+$Stage = $win.FindName('Stage'); $StageHeading = $win.FindName('StageHeading'); $StageCorner = $win.FindName('StageCorner'); $StageBelow = $win.FindName('StageBelow')
+$RailScroll = $win.FindName('RailScroll'); $RailWidth = $win.FindName('RailWidth')
+$Pills = $win.FindName('Pills'); $Accts = $win.FindName('Accts'); $Occupy = $win.FindName('Occupy'); $CtxWho = $win.FindName('CtxWho'); $CtxMeta = $win.FindName('CtxMeta'); $CtxBtns = $win.FindName('CtxBtns')
+$script:StageTask = ''; $script:Page = 0; $script:ReplyIndex = 0
+$script:Expanded = @{ gone = $false; risk = $false; inbox = $false; env = $false; occupy = $false; sched = $true }
+# user the occupancy strip is collapsed by default (open it when needed); the choice is remembered across restarts
+$OCCF = "$PM\tmp\butler-live-ui.occupy"; if ([IO.File]::Exists($OCCF)) { $script:Expanded.occupy = ([IO.File]::ReadAllText($OCCF).Trim() -eq 'open') }
+$script:Expanders = @{}; $script:Cards = @()
+$win.Add_SizeChanged({ param($sender, $eventArgs) $RailWidth.Width = [Windows.GridLength]::new($(if ($win.ActualWidth -lt 1200) { 300 } else { 320 })) }.GetNewClosure())
+# ---- mini mode: a topmost strip at the top-right of the primary work area (next to the second monitor where the task windows live) ----
+$mini = New-Object Windows.Window; $mini.WindowStyle = 'None'; $mini.ResizeMode = 'NoResize'; $mini.Topmost = $true; $mini.ShowInTaskbar = $false; $mini.SizeToContent = 'WidthAndHeight'; $mini.Background = (Br $C.bg); $mini.FontFamily = $win.FontFamily; $mini.Title = "$($MgrName)控制台(迷你)"
+$miniBox = Box $C.top $C.line 8 '10,5'; $miniRow = HStack; $miniBox.Child = $miniRow; $mini.Content = $miniBox; $script:miniDragged = $false
+$mini.Add_MouseLeftButtonDown({ param($s, $e) if ($e.ClickCount -ge 2) { RestoreFull } else { try { $s.DragMove(); MarkMiniDragged } catch {} } }.GetNewClosure())
+function PlaceMini { if ($script:miniDragged) { return }; $wa = [Windows.SystemParameters]::WorkArea; $mini.Left = $wa.Right - $mini.ActualWidth - 12; $mini.Top = $wa.Top + 12 }
+function GoMini { [IO.File]::WriteAllText($MODEF, 'mini'); $win.Hide(); $mini.Show(); RenderMini; PlaceMini }
+function RestoreFull { [IO.File]::WriteAllText($MODEF, 'full'); $mini.Hide(); Render; $win.Show(); $win.WindowState = 'Normal'; [void]$win.Activate() }
+function MiniChip($val, $label, $color) { $h = HStack; $h.Margin = [Windows.Thickness]::new(0, 0, 12, 0); [void]$h.Children.Add((TB $val 15 $color $true)); [void]$h.Children.Add((M (TB $label 11 $C.dim) 4 0 0 0)); $h.VerticalAlignment = 'Center'; return $h }
+function RenderMini {
+  $m = $script:Model; if (-not $m -or -not $mini.IsVisible) { return }
+  $miniRow.Children.Clear()
+  # A2: counts (red items carry "!"), unread dot on the title, and the first-in-line window (skipping the manager) with its one-line question
+  $outer = VStack
+  $row1 = HStack
+  $tt = HStack; [void]$tt.Children.Add((TB "$($MgrName)控制台" 12 $C.dim $true)); if ($m.unreadCount) { $d = Dot $C.crit; $d.Width = 7; $d.Height = 7; $d.Margin = [Windows.Thickness]::new(3, 0, 0, 6); $d.VerticalAlignment = 'Top'; [void]$tt.Children.Add($d) }; $tt.Margin = [Windows.Thickness]::new(0, 0, 12, 0); [void]$row1.Children.Add($tt)
+  [void]$row1.Children.Add((MiniChip $m.wait.Count '等你' $(if ($m.wait.Count) { $C.warn } else { $C.fg })))
+  [void]$row1.Children.Add((MiniChip $(if ($m.perm) { "!$($m.perm)" } else { '0' }) '權限' $(if ($m.perm) { $C.crit } else { $C.fg })))
+  [void]$row1.Children.Add((MiniChip $(if ($m.hi.Count) { "!$($m.hi.Count)" } else { '0' }) 'ctx 紅' $(if ($m.hi.Count) { $C.crit } else { $C.fg })))
+  [void]$row1.Children.Add((MiniChip $m.pendOpen '待拍板' $C.fg))
+  [void]$row1.Children.Add((MiniChip $m.inbox '未收報告' $(if ($m.inbox) { $C.warn } else { $C.fg })))
+  [void]$row1.Children.Add((MiniChip $m.active.Count '在飛' $C.fg))
+  if ($m.timers.Count) { [void]$row1.Children.Add((MiniChip $m.timers.Count '等時間' $C.info)) }
+  if ($m.notesPending) { [void]$row1.Children.Add((MiniChip $m.notesPending '留言' $C.info)) }
+  [void]$row1.Children.Add((Btn '⤢ 展開' { RestoreFull }.GetNewClosure()))
+  [void]$outer.Children.Add($row1)
+  $w = $m.wait | Where-Object { $_.task -ne $MgrName } | Select-Object -First 1
+  if ($w) {
+    $r2 = HStack; $r2.Margin = [Windows.Thickness]::new(0, 4, 0, 0)
+    $lead = switch ($w.waitType) { 'perm' { "!  第一順位 $($w.task) · 等權限 $($w.waitMin) 分" } default { "◷ 第一順位 $($w.task) · 需你決定 $($w.waitMin) 分" } }
+    [void]$r2.Children.Add((TB $lead 12 $(if ($w.level -eq 'red') { $C.crit } else { $C.warn }) $true $false))
+    if ($w.unread) { $d2 = Dot $C.crit; $d2.Width = 7; $d2.Height = 7; $d2.Margin = [Windows.Thickness]::new(3, 0, 0, 6); $d2.VerticalAlignment = 'Top'; [void]$r2.Children.Add($d2) }
+    $q = [string]$w.waitText; $q = $q ; if ($q.Length -gt 40) { $q = $q.Substring(0, 40) + '…' }
+    [void]$r2.Children.Add((M (TB $q 12 $C.fg $false $false) 10 0 0 0))
+    [void]$outer.Children.Add($r2)
+  }
+  [void]$miniRow.Children.Add($outer)
+  $edge = $C.line; if ($m.redItems.Count) { $edge = $C.crit } elseif ($m.wait.Count) { $edge = $C.warn }; $miniBox.BorderBrush = (Br $edge)
+  $mini.UpdateLayout(); PlaceMini
+}
+
+function ActionRow($s, $small = $false) {
+  $h = HStack; $sz = 12; if ($small) { $sz = 11 }
+  # clicking the row/card = dock (the one main path); jumping to the original window is a secondary button, no longer the primary one
+  # 留言 button removed (talk in the window itself; phone notes go through Slack)
+  if ($s.task -match '^T-' -and $s.state -notin 'dead', 'closed') { [void]$h.Children.Add((Btn '關閉…' { ClosePopup $s }.GetNewClosure() $false $sz)) }   # RUNTIME_RULES §5 manual close . not on a dead window (got a second 關窗 PANEL that way) - 沒心跳 has 註銷 instead
+  $fb = Btn '原視窗 ↗' { MarkSeen $s.sid; FocusTask $s.task }.GetNewClosure() $false $sz; $fb.ToolTip = '不停靠,直接跳到那個視窗'; [void]$h.Children.Add($fb)
+  return $h
+}
+# RUNTIME_RULES §5 manual close: user presses 關閉 → report check → gaps (hint only) → HANDOVER note → /exit when idle ----
+function StartManualClose($s, $mode, $reason) {
+  if ($s.state -in 'dead', 'closed') { Flash "$($s.task) 的視窗已經結束,不需要關閉流程;要從清單移除請到「沒心跳」頁籤按「註銷」。" $true; return }   # a close on a dead window only produced a duplicate 關窗 PANEL (20:46)
+  try { if (-not [IO.Directory]::Exists($CLOSEDIR)) { [IO.Directory]::CreateDirectory($CLOSEDIR) | Out-Null } } catch {}
+  $stage = 'handover'; if ($mode -eq 'report') { $stage = 'report' }
+  $txt = "requested=$(NowEpoch)`nmode=$mode`nstage=$stage`nstage_at=$(NowEpoch)`nreason=$(([string]$reason) -replace '[\r\n]+', ' ')`nby=user(控制台)`n"
+  try { [IO.File]::WriteAllText((Join-Path $CLOSEDIR "$($s.task).manual"), $txt, $U8) } catch { Flash "寫入 manual 檔失敗:$($_.Exception.Message)" $true; return }
+  try { if ([IO.File]::Exists((Join-Path $CLOSEDIR "$($s.task).cancel"))) { [IO.File]::Delete((Join-Path $CLOSEDIR "$($s.task).cancel")) } } catch {}
+  if ($mode -eq 'report') {
+    CloseNote $s.sid "控制台:user 要關閉本窗,但找不到本窗開工後的完成報告。請先把報告寫到 reports/inbox/$($s.task)-<日期>.md(附證據、寫明失敗時長什麼樣),$($MgrName)歸檔後控制台會接續關閉流程。(不構成 push、bump、刪檔等授權)"
+    Flash "$($s.task):已留言請它寫報告;報告歸檔到 processed 後自動接續關閉。"
+  } else {
+    CloseNote $s.sid "控制台:user 已決定關閉本窗$(if ($reason) { "(原因:$reason)" })。請把 HANDOVER 寫進 coordination/status/$($s.task).status.md,然後停下不要再動檔案;控制台會在本窗閒置後直接結束本窗。(不構成 push、bump、刪檔等授權)"
+    Flash "$($s.task):已留言請它寫 HANDOVER;閒置後送 /exit。"
+  }
+  ForceRender
+}
+function CancelManual($task) { try { $f = Join-Path $CLOSEDIR "$task.manual"; if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) }; $f2 = Join-Path $CLOSEDIR "$task.closing"; if ([IO.File]::Exists($f2)) { [IO.File]::Delete($f2) } } catch {}; Flash "已取消 $task 的關閉流程。"; ForceRender }
+function ClosePopup($s) {
+  $ci = $null; if ($script:Model -and $script:Model.close) { $ci = $script:Model.close | Where-Object { $_.task -eq $s.task } | Select-Object -First 1 }
+  # one-click close: report on file and no gaps => nothing left to ask, start the flow at once (取消 stays on the card)
+  if ($ci -and ($ci.reports.processed.Count -or $ci.reports.inbox.Count) -and -not $ci.gaps.Count) { StartManualClose $s 'close' ''; Flash "$($s.task):報告齊、無缺口,已直接開始關閉流程(請它寫 HANDOVER,閒置後送 /exit)。要反悔請按該窗的「取消關閉」。"; return }
+  $pp = Popup "關閉 $($s.task)($($s.project))" 600; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB "你按下關閉 = 這一次的授權。流程:確認報告 → 提示缺口(不擋)→ 留言請它寫 HANDOVER → 閒置後送 /exit → SessionEnd 後通知$($MgrName)與你。" 12 $C.dim))
+  $hasRep = $ci -and ($ci.reports.processed.Count -or $ci.reports.inbox.Count)
+  if ($ci) {
+    $rt = if ($ci.reports.processed.Count) { "報告:已歸檔 $([IO.Path]::GetFileName($ci.reports.processed[-1]))$(if ($ci.reviewed) { ' · $($MgrName)複核通過' })" } elseif ($ci.reports.inbox.Count) { "報告:在 inbox 尚未歸檔 $([IO.Path]::GetFileName($ci.reports.inbox[-1]))" } else { '報告:找不到本窗開工後的報告' }
+    [void]$root.Children.Add((M (TB $rt 13 $(if ($hasRep) { $C.ok } else { $C.crit }) $true) 0 10 0 2))
+    if ($ci.gaps.Count) { [void]$root.Children.Add((TB "缺口(只提示,不擋):$($ci.gaps -join ';')" 12 $C.warn)) } else { [void]$root.Children.Add((TB '缺口:無(git 未檢查者以「未 commit」為準請自行確認)' 12 $C.dim)) }
+  } else { [void]$root.Children.Add((TB '尚無檢查資料(背景下一輪才有);仍可直接關閉。' 12 $C.warn)) }
+  [void]$root.Children.Add((M (TB '原因(直接關閉時必填;其餘選填)' 11 $C.dim $true) 0 10 0 4)); $tx = TextInput '例如:工作已轉交 / 不用了 / 重開續作窗'; [void]$root.Children.Add($tx)
+  $row = Wrap; $row.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
+  [void]$row.Children.Add((Btn '取消' { $p.Close() }.GetNewClosure()))
+  if (-not $hasRep) {
+    [void]$row.Children.Add((Btn '請它寫報告再關' { StartManualClose $s 'report' $tx.Text; $p.Close() }.GetNewClosure() $true))
+    [void]$row.Children.Add((Btn '直接關閉(填原因)' { if (-not ([string]$tx.Text).Trim()) { Flash '直接關閉要填原因。' $true; return }; StartManualClose $s 'direct' $tx.Text; $p.Close() }.GetNewClosure()))
+  } else {
+    [void]$row.Children.Add((Btn $(if ($ci -and $ci.gaps.Count) { '仍要關閉' } else { '關閉' }) { StartManualClose $s 'close' $tx.Text; $p.Close() }.GetNewClosure() $true))
+  }
+  [void]$root.Children.Add($row); $p.Add_Loaded({ $tx.Focus() }.GetNewClosure()); [void]$p.ShowDialog()
+}
+
+# Detail collections use multiline TextBlocks, not a control per data row.
+# Budget: skeleton ~35, KPIs 24, cards ~15 each (10 windows = 150), details <65,
+# mini ~30, largest popup ~35: ~300 authored FrameworkElements at 10 windows (theme internals excluded).
+function SessionState($session) {
+  if ($session.state -in 'dead', 'closed') { return '沒心跳' }
+  if ($session.notif -eq 'permission_prompt' -and $session.state -in 'waiting', 'idle') { return '等權限' }
+  $byProc = ($session.actSrc -eq 'cpu')   # state inferred from process-tree CPU because the hook event was lost
+  switch ($session.state) { 'waiting' { '等輸入' } 'idle' { if ($byProc) { '閒置(程序判定)' } else { '閒置' } } 'busy' { if ($byProc) { '執行中(程序判定)' } else { '執行中' } } default { '狀態未知' } }
+}
+function UpdateStageLabels {
+  $task = [string]$script:StageTask
+  $session = $script:Model.sessions | Where-Object { $_.task -eq $task } | Select-Object -First 1
+  # context strip above the stage: who / what it waits for / meta / actions of the docked window (fixed height, the stage rect never moves)
+  $CtxWho.Children.Clear(); $CtxBtns.Children.Clear(); $CtxMeta.Text = ''
+  $StageHeading.Foreground = Br $C.dim; $StageHeading.Text = '目前沒有停靠的視窗。點左側任一列,把那個視窗停靠到下方。'
+  $StageCorner.Text = '點左側任一列，把那個視窗停靠到這裡'
+  if ($task) {
+    $StageCorner.Text = "$task 目前停靠"
+    $wh = HStack; $tt = TB $task 18 $C.fg $true $false; $tt.FontFamily = 'Consolas'; $tt.VerticalAlignment = 'Center'; [void]$wh.Children.Add($tt)
+    if ($session -and $session.project) { $cc = Chip $session.project; $cc.Margin = [Windows.Thickness]::new(8, 0, 0, 0); [void]$wh.Children.Add($cc) }
+    [void]$CtxWho.Children.Add($wh)
+    if ($session) {
+      $ext = $null; if (-not $session.waitType -and $session.state -ne 'busy') { $ext = $script:Model.timers | Where-Object { $_.sid -eq $session.sid } | Select-Object -First 1 }
+      $sl = StatusLine $session $ext; [void]$CtxWho.Children.Add((M (TB $sl[0] 13 $sl[1] $true $false) 0 3 0 0))
+      $what = ([string]$session.waitText) ; if (-not $what) { $what = '尚無訊息' }
+      $StageHeading.Foreground = Br $C.fg; $StageHeading.Text = $what
+      $delivery = '下一句帶入'; if ($session.watcher -eq 'live') { $delivery = '📡 即時' }; if ($session.notes.Count) { $delivery += " · 留言 $($session.notes.Count) 待帶入" }
+      $CtxMeta.Text = "$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · $delivery · 心跳 $(Clock $session.updated)"
+      if ($task -eq $MgrName) {
+        # 留言 / 交辦 removed (talk to the manager window directly)
+        [void]$CtxBtns.Children.Add((Btn '原視窗 ↗' { MarkSeen $session.sid; FocusTask $MgrName }.GetNewClosure() $false 12))
+      } else { [void]$CtxBtns.Children.Add((ActionRow $session)) }
+    } else { $StageHeading.Text = '尚無心跳資料' }
+  }
+  # selection = outline + background; the severity stripe inside the card keeps its own colour (was overwritten by the selection colour)
+  foreach ($entry in $script:Cards) {
+    $selected = $task -and $entry.task -eq $task
+    $entry.border.BorderBrush = Br $(if ($selected) { $C.info } else { $entry.edge })
+    $entry.border.Background = Br $(if ($selected) { $C.sur2 } else { $entry.bg })
+  }
+  $next = $script:Model.wait | Where-Object { $_.task -ne $task } | Select-Object -First 1
+  $StageBelow.Text = '請在任務視窗內親自回覆。'
+  if ($next) { $StageBelow.Text += "    下一個：$($next.task) · $(SessionState $next) $(Age $next.stateAt)" }
+}
+function SessionCard($session, $ext = $null) {
+  # border = level / aging, big status line, two-line "what", one meta line
+  # $ext (bug: 等外部的窗按不回來): the timer entry for a window in ⏳ 等時間 / 🔁 等 MCP — same full card, status line shows what/when
+  # outer border = selection, inner left stripe = severity (two separate channels); sizes follow the layout mock-up
+  $edge = EdgeOf $session
+  $body = VStack; $body.Margin = [Windows.Thickness]::new(12, 8, 12, 8)
+  $card = Shell $edge $C.sur 4 $body; $card.Margin = [Windows.Thickness]::new(0,0,0,6)
+  $card.ToolTip = "$($session.task) · $($session.sid) · 點卡片本體 = 停靠進舞台"
+  $head = New-Object Windows.Controls.DockPanel
+  $ageText = TB $(if ($session.waitMin -gt 0) { "已等 $(Age $session.stateAt)" } else { (Age $session.stateAt) }) 12 $C.dim $false $false; [Windows.Controls.DockPanel]::SetDock($ageText, 'Right'); $ageText.VerticalAlignment = 'Center'; [void]$head.Children.Add($ageText)
+  $tl = HStack; $tl.VerticalAlignment = 'Center'
+  $taskText = TB $session.task 16 $C.fg $true $false; $taskText.FontFamily = 'Consolas'; [void]$tl.Children.Add($taskText)
+  if ($session.unread) { $d = Dot $C.crit; $d.Width = 7; $d.Height = 7; $d.Margin = [Windows.Thickness]::new(4, 0, 0, 7); $d.VerticalAlignment = 'Top'; $d.ToolTip = '你上次看過之後有新東西;停靠即消'; [void]$tl.Children.Add($d) }
+  $chip = Chip $session.project; $chip.Margin = [Windows.Thickness]::new(8, 0, 0, 0); [void]$tl.Children.Add($chip)
+  [Windows.Controls.DockPanel]::SetDock($tl, 'Left'); $head.LastChildFill = $false; [void]$head.Children.Add($tl); [void]$body.Children.Add($head)
+  # status line: icon + type + waited (colour + icon + text, never colour alone)
+  $sl = StatusLine $session $ext
+  $st = TB $sl[0] 13 $sl[1] $true $false; $st.Margin = [Windows.Thickness]::new(0, 4, 0, 1); [void]$body.Children.Add($st)
+  # what it waits for / last line: up to two lines
+  $what = [string]$session.waitText; if (-not $what) { $what = '尚無訊息' }; $what = $what 
+  $message = TB $what 13.5 $C.fg; $message.MaxHeight = 42; $message.ClipToBounds = $true; $message.LineHeight = 21; $message.Margin = [Windows.Thickness]::new(0, 0, 0, 3); [void]$body.Children.Add($message)
+  $delivery = '下一句帶入'; if ($session.watcher -eq 'live') { $delivery = '📡 即時' }; if ($session.notes.Count) { $delivery += " · 留言 $($session.notes.Count) 待帶入" }
+  [void]$body.Children.Add((TB "$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · $delivery · 心跳 $(Clock $session.updated)" 11.5 $C.dim $false $false))
+  $ps = $null; try { $ps = PreviewStrip $session } catch { $ps = $null }; if ($ps) { [void]$body.Children.Add($ps) }   # 圖片預覽縮圖列
+  # RUNTIME_RULES §5: close readiness / countdown / cancel
+  $ci = $null; if ($script:Model -and $script:Model.close) { $ci = $script:Model.close | Where-Object { $_.task -eq $session.task } | Select-Object -First 1 }
+  if ($ci) {
+    $cl = HStack; $cl.Margin = [Windows.Thickness]::new(0, 5, 0, 0)
+    if ($ci.closing) { [void]$cl.Children.Add((TB '⏏ 關閉中(已結束程序,等收尾)' 11 $C.warn)) }
+    elseif ($ci.manual) {
+      $st = [string]$ci.manual.stage
+      $txt = switch ($st) { 'report' { '⏳ 等它寫報告並歸檔後再關' } 'handover' { '⏳ 已請它寫 HANDOVER,等它閒置' } 'await-exit' { if ([string]$ci.manual.why -eq 'typed-no-effect') { '⏏ 控制台輸入 /exit 3 次都沒結束:請切過去手動輸入 /exit,結束後自動收尾' } else { '⏏ 已停下:請切過去輸入 /exit,結束後自動收尾' } } default { "⏳ 關閉流程:$st" } }
+      [void]$cl.Children.Add((TB $txt 11 $C.warn)); [void]$cl.Children.Add((Btn '取消關閉' { CancelManual $session.task }.GetNewClosure() $false 10))
+    }
+    elseif ($script:AutoClose -and $ci.cancelled) { [void]$cl.Children.Add((TB "自動關窗已取消($($ci.cancelled))" 11 $C.dim)) }
+    elseif ($script:AutoClose -and $ci.cdAt) {
+      $left = [math]::Max(0, [int][math]::Ceiling((($ci.cdAt + 600) - (NowEpoch)) / 60.0))
+      $txt = "✅ 可關窗 · 約 $left 分後自動關閉"; if ($ci.mcpRecent) { $txt += '(MCP 使用中,延後)' }; if (-not $ci.ready) { $txt += '(檢查未過,暫停倒數)' }
+      [void]$cl.Children.Add((TB $txt 11 $C.ok)); [void]$cl.Children.Add((Btn '取消關窗' { CancelClose $session.task }.GetNewClosure() $false 10))
+    }
+    elseif ($ci.reviewed) { $t2 = "✅ $($MgrName)複核通過,可關窗"; if ($ci.gaps.Count) { $t2 += "(提示:$($ci.gaps -join ';'))" }; [void]$cl.Children.Add((TB $t2 11 $C.ok)) }
+    elseif ($ci.reports.processed.Count) { [void]$cl.Children.Add((TB "🧾 報告已歸檔,等$($MgrName)複核$(if ($ci.gaps.Count) { ';' + ($ci.gaps -join ';') })" 11 $C.dim)) }
+    [void]$body.Children.Add($cl)
+  }
+  $foot = New-Object Windows.Controls.DockPanel; $foot.Margin = [Windows.Thickness]::new(0, 5, 0, 0)
+  $hint = TB $(if ($script:StageTask -eq $session.task) { '■ 停靠中' } else { '' }) 11 $(if ($script:StageTask -eq $session.task) { $C.info } else { $C.dim }) $false $false; $hint.VerticalAlignment = 'Center'
+  [Windows.Controls.DockPanel]::SetDock($hint, 'Left'); [void]$foot.Children.Add($hint)
+  $actions = ActionRow $session; $actions.HorizontalAlignment = 'Right'; [void]$foot.Children.Add($actions); [void]$body.Children.Add($foot)
+  $card.Add_MouseLeftButtonUp({ param($sender, $eventArgs)
+    $eventArgs.Handled = $true
+    try { MarkSeen $session.sid; if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $session.task } else { FocusTask $session.task }; UpdateStageLabels }
+    catch { Flash $_.Exception.Message $true }
+  }.GetNewClosure())
+  $script:Cards += @{ task = $session.task; border = $card; edge = $C.line; bg = $C.sur }
+  return $card
+}
+# layout A pieces ----
+function EdgeOf($session) { if ($session.level -eq 'red' -or $session.ageBucket -eq 'r') { return $C.crit }; if ($session.ageBucket -eq 'o') { return $C.orange }; if ($session.level -eq 'yellow') { return $C.warn }; return $C.line }
+function StatusLine($session, $ext = $null) {
+  $sline = ''; $scol = $C.info
+  if ($ext) {
+    $icon = switch ($ext.kind) { 'mcp' { '🔁' } default { '⏳' } }
+    $sline = "$icon $($ext.text) · $($ext.dueText) · 不是等你"
+  } else { switch ($session.waitType) {
+    'perm'   { $sline = "! 等權限 · $($session.waitMin) 分"; $scol = $C.crit }
+    'decide' { $sline = "◷ 需你決定 · $($session.waitMin) 分"; $scol = $C.warn }
+    default  { if ($session.state -in 'dead', 'closed') { $sline = '✕ 沒心跳'; $scol = $C.dim } elseif ($session.state -eq 'busy') { $sline = '↻ 執行中'; $scol = $C.info } else { $sline = '? 狀態未知'; $scol = $C.dim } }
+  } }
+  if ($session.ctx -ge 85) { $sline += "   ! ctx $($session.ctx)%"; $scol = $C.crit }
+  return @($sline, $scol)
+}
+# outer border (1px; becomes the selection outline) + inner left stripe (severity) + content
+function Shell($edge, $bg, $stripe, $content) {
+  $outer = Box $bg $(if ($bg -eq 'Transparent') { 'Transparent' } else { $C.line }) 5 '0,0'; $outer.Cursor = [Windows.Input.Cursors]::Hand
+  $dp = New-Object Windows.Controls.DockPanel
+  $sb = New-Object Windows.Controls.Border; $sb.Width = $stripe; $sb.Background = (Br $(if ($edge -eq $C.line -and $bg -eq 'Transparent') { 'Transparent' } else { $edge })); $sb.CornerRadius = [Windows.CornerRadius]::new(4, 0, 0, 4)
+  [Windows.Controls.DockPanel]::SetDock($sb, 'Left'); [void]$dp.Children.Add($sb); [void]$dp.Children.Add($content); $outer.Child = $dp; return $outer
+}
+function Sec($title, $n, $sub = '') {
+  # full-width band, colour bar per section, count in the section colour
+  $ac = switch ($title) { '等你' { $C.warn } '執行中' { $C.info } '等時間' { '#8fa3c0' } '警示' { $C.crit } default { $C.dim } }
+  $on = ("$n" -eq '' -or [int]$n -gt 0)
+  $s = HStack; $s.Margin = [Windows.Thickness]::new(0, 12, 0, 6); $s.Background = (Br $C.sur2); $s.MinHeight = 28
+  $bar = New-Object Windows.Controls.Border; $bar.Width = 4; $bar.Background = (Br $(if ($on) { $ac } else { $C.line })); [void]$s.Children.Add($bar)
+  $tt = TB $title 14 $(if ($on) { $C.fg } else { $C.dim }) $true $false; $tt.VerticalAlignment = 'Center'; $tt.Margin = [Windows.Thickness]::new(9, 0, 0, 0); [void]$s.Children.Add($tt)
+  if ("$n" -ne '') { $ct = TB "$n" 15 $(if ($on) { $ac } else { $C.dim }) $true $false; $ct.FontFamily = 'Consolas'; $ct.VerticalAlignment = 'Center'; $ct.Margin = [Windows.Thickness]::new(8, 0, 0, 0); [void]$s.Children.Add($ct) }
+  if ($sub) { $t = TB $sub 12 $C.dim $false $false; $t.VerticalAlignment = 'Center'; $t.Margin = [Windows.Thickness]::new(10, 0, 0, 0); [void]$s.Children.Add($t) }
+  return $s
+}
+# one-line row for windows that do not need the user (執行中 / 等時間): glyph, task, project, last line, age. Click = dock, same as a card.
+function SessionRow($session, $ext = $null) {
+  $sl = StatusLine $session $ext
+  $dp = New-Object Windows.Controls.DockPanel; $dp.Margin = [Windows.Thickness]::new(7, 5, 8, 5)
+  $age = TB (Age $session.stateAt) 12 $C.dim $false $false; $age.VerticalAlignment = 'Center'; $age.Margin = [Windows.Thickness]::new(6, 0, 0, 0); [Windows.Controls.DockPanel]::SetDock($age, 'Right'); [void]$dp.Children.Add($age)
+  $g = TB (($sl[0] -split ' ')[0]) 13 $sl[1] $true $false; $g.VerticalAlignment = 'Center'; $g.Width = 18; [Windows.Controls.DockPanel]::SetDock($g, 'Left'); [void]$dp.Children.Add($g)
+  $id = TB $session.task 13 $C.fg $true $false; $id.FontFamily = 'Consolas'; $id.VerticalAlignment = 'Center'; [Windows.Controls.DockPanel]::SetDock($id, 'Left'); [void]$dp.Children.Add($id)
+  if ($session.unread) { $d = Dot $C.crit; $d.Width = 6; $d.Height = 6; $d.Margin = [Windows.Thickness]::new(3, 0, 0, 6); $d.VerticalAlignment = 'Top'; [Windows.Controls.DockPanel]::SetDock($d, 'Left'); [void]$dp.Children.Add($d) }
+  if ((SpecialWins)["$($session.task)"]) { $lk = TB '🔒特殊帳號' 11 $C.warn $false $false; $lk.VerticalAlignment = 'Center'; $lk.Margin = [Windows.Thickness]::new(3, 0, 0, 0); $lk.ToolTip = "特殊帳號 $((SpecialWins)["$($session.task)"])"; [Windows.Controls.DockPanel]::SetDock($lk, 'Left'); [void]$dp.Children.Add($lk) }
+  $chip = Chip $session.project; $chip.Margin = [Windows.Thickness]::new(7, 0, 7, 0); [Windows.Controls.DockPanel]::SetDock($chip, 'Left'); [void]$dp.Children.Add($chip)
+  $what = ([string]$session.waitText)  -replace '\s+', ' '
+  $txt = $what; if ($ext) { $txt = "$($ext.text) · $($ext.dueText)" } elseif (-not $txt) { $txt = ($sl[0] -replace '^\S+\s*', '') }
+  $t = TB $txt 12.5 $C.dim $false $false; $t.VerticalAlignment = 'Center'; [void]$dp.Children.Add($t)
+  $row = Shell (EdgeOf $session) 'Transparent' 3 $dp; $row.Margin = [Windows.Thickness]::new(0, 0, 0, 2)
+  $row.ToolTip = "$($session.task) · $($sl[0])`n$what`n$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · 心跳 $(Clock $session.updated)`n點這一列 = 停靠"
+  $row.Add_MouseLeftButtonUp({ param($sender, $eventArgs)
+    $eventArgs.Handled = $true
+    try { MarkSeen $session.sid; if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $session.task } else { FocusTask $session.task }; UpdateStageLabels }
+    catch { Flash $_.Exception.Message $true }
+  }.GetNewClosure())
+  $script:Cards += @{ task = $session.task; border = $row; edge = 'Transparent'; bg = 'Transparent' }
+  return $row
+}
+function DetailSection($key, $title, $content) {
+  $ex = New-Object Windows.Controls.Expander; $ex.Header = $title; $ex.Foreground = Br $C.dim; $ex.Margin = [Windows.Thickness]::new(0,10,0,0)
+  $ex.IsExpanded = [bool]$script:Expanded[$key]; $ex.Content = $content; $script:Expanders[$key] = $ex
+  $states = $script:Expanded
+  $ex.Add_Expanded({ param($sender, $eventArgs) $states[$key] = $true }.GetNewClosure())
+  $ex.Add_Collapsed({ param($sender, $eventArgs) $states[$key] = $false }.GetNewClosure())
+  [void]$Left.Children.Add($ex)
+  return $ex
+}
+function SetGoneExpanded($value) { $script:Expanded.gone = $value; Render }
+function ForceRender { $script:RenderedSig = ''; Render }
+# 固定頁籤: 等你 / ⏳ 等時間 / 執行中 / 沒心跳 / 詳情. Self-drawn Border tabs (WPF TabControl chrome
+# is light). $script:TabPick = the user's explicit choice ('' = auto: first non-empty group in order, else 詳情). Scroll offset is
+# remembered per tab. Clicking calls PickTab (a main-scope function: $script: assignment inside a closure would not reach here).
+$script:TabPick = ''; $script:TabScroll = @{}; $script:RenderedTab = ''
+$script:TabDefs = @(@('wait', '等你'), @('ext', '等時間'), @('run', '執行中'), @('gone', '沒心跳'), @('detail', '詳情'))
+function ResolveTab($counts) {
+  if ($script:TabPick) { return $script:TabPick }
+  foreach ($k in 'wait', 'ext', 'run', 'gone') { if ($counts[$k]) { return $k } }
+  return 'detail'
+}
+function PickTab($k) { if ($k -eq $script:TabPick) { return }; $script:TabPick = $k; ForceRender }
+function TabBar($counts, $redIn, $sel) {
+  $bar = New-Object Windows.Controls.Grid; $bar.Margin = [Windows.Thickness]::new(0, 4, 0, 4)
+  foreach ($w in 70, 84, 80, 80) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = [Windows.GridLength]::new($w, 'Star'); [void]$bar.ColumnDefinitions.Add($cd) }
+  $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = [Windows.GridLength]::Auto; [void]$bar.ColumnDefinitions.Add($cd)
+  $i = 0
+  foreach ($d in $script:TabDefs) {
+    $k = $d[0]; $label = $d[1]; $n = [int]$counts[$k]; $isSel = ($k -eq $sel); $red = [bool]$redIn[$k]
+    $txt = $label; if ($k -ne 'detail') { $txt = "$label $n" }; if ($red) { $txt = "! $txt" }
+    $col = $C.dim; if ($red) { $col = $C.crit } elseif ($isSel) { $col = $C.fg } elseif ($n -gt 0) { $col = $C.fg }
+    $bg = 'Transparent'; if ($isSel) { $bg = $C.sur }
+    $b = Box $bg $(if ($isSel) { $C.info } else { $C.line }) 5 '3,5'; $b.BorderThickness = [Windows.Thickness]::new(0, 0, 0, $(if ($isSel) { 3 } else { 1 })); $b.Margin = [Windows.Thickness]::new(0, 0, 3, 0)
+    $b.Cursor = [Windows.Input.Cursors]::Hand; $b.ToolTip = $(if ($k -eq 'detail') { "警示 / 協作風險 / $($MgrName)收件 / 環境對帳 / 排程佇列" } else { "切到「$label」;數字是該類視窗數" })
+    $t = TB $txt 12 $col $isSel $false; $t.HorizontalAlignment = 'Center'; $t.TextTrimming = 'CharacterEllipsis'; $b.Child = $t
+    if ($k -eq 'detail') { $b.HorizontalAlignment = 'Right'; $b.Margin = [Windows.Thickness]::new(0, 0, 0, 0); $b.Padding = [Windows.Thickness]::new(8, 5, 8, 5) }
+    $b.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true }.GetNewClosure())
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { PickTab $k } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure())
+    [Windows.Controls.Grid]::SetColumn($b, $i); [void]$bar.Children.Add($b); $i++
+  }
+  return $bar
+}
+# RUNTIME_RULES §5 auto-close (standing user authorisation, limited to this exact path) ----
+function Toast($title, $body, $lvl = 'info') {   # the desktop mascot first (task = first word of the title when it is a T id), native toast as fallback
+  try { if (Get-Command Mascot-Say -ErrorAction SilentlyContinue) { $tk = ''; if ($title -match '^(T-\S+)\s') { $tk = $Matches[1] }; if (Mascot-Say $lvl $title $body $tk) { return } } } catch {}
+  try { Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-toast.ps1",'-Title',$title,'-Body',$body -WindowStyle Hidden } catch {} }
+function CloseNote($sid, $text) { try { [IO.File]::AppendAllText("$LIVE\$sid.note", "$(NowEpoch)|$text`n", $U8) } catch {} }
+function CancelClose($task) {
+  try { if (-not [IO.Directory]::Exists($CLOSEDIR)) { [IO.Directory]::CreateDirectory($CLOSEDIR) | Out-Null }; [IO.File]::WriteAllText((Join-Path $CLOSEDIR "$task.cancel"), "user 於控制台取消 $((Get-Date).ToString('HH:mm'))", $U8) } catch {}
+  Flash "已取消 $task 的自動關窗。要重新啟動倒數,請$($MgrName)刪除 coordination/close/$task.cancel。"; ForceRender
+}
+# Auto countdown (§5b) is OFF by default . Turn on: tmp\butler-live-ui.autoclose containing "on".
+$script:AutoClose = $false; try { $acf = "$PM\tmp\butler-live-ui.autoclose"; if ([IO.File]::Exists($acf) -and ([IO.File]::ReadAllText($acf).Trim() -eq 'on')) { $script:AutoClose = $true } } catch {}
+function FinishClose($ci, $how) {
+  $closingf = Join-Path $CLOSEDIR "$($ci.task).closing"; $cdf = Join-Path $CLOSEDIR "$($ci.task).countdown"; $mf = Join-Path $CLOSEDIR "$($ci.task).manual"
+  $rep = $ci.report; if (-not $rep -and $ci.reports.processed.Count) { $rep = $ci.reports.processed[-1] }
+  # idempotent. A closed.md written after this session started means the close already went through (and the
+  # manager was already told): just drop the flow files, never send a second 關窗 PANEL (got two on ).
+  $closedf = Join-Path $CLOSEDIR "$($ci.task).closed.md"
+  $dup = $false
+  try {
+    if ([IO.File]::Exists($closedf)) {
+      $okv = ReadKv $closedf; $ca = [datetime]::ParseExact(([string]$okv.closed_at).Trim(), 'yyyy-MM-dd HH:mm', $null)
+      $st = $ci.started -as [long]
+      if ($st -gt 0) { $dup = ($ca -ge [DateTimeOffset]::FromUnixTimeSeconds($st).LocalDateTime.AddMinutes(-1)) } else { $dup = ($ca -ge (Get-Date).AddHours(-12)) }
+    }
+  } catch { $dup = $false }
+  foreach ($f in @($closingf, $cdf, $mf)) { try { if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) } } catch {} }
+  if ($dup) { Flash "$($ci.task) 已於 $($okv.closed_at) 關閉過($($okv.how)),不再通知$($MgrName)。"; return }
+  try { [IO.File]::WriteAllText($closedf, "closed_at=$((Get-Date).ToString('yyyy-MM-dd HH:mm'))`nhow=$how`nreport=$rep`nstate=$($ci.state)`n", $U8) } catch {}
+  # tell the manager (its Monitor watches coordination/requests): it owns ACTIVE_WINDOWS / board / Prune
+  try { $rq = Join-Path $REQDIR "PANEL-$((Get-Date).ToString('yyyyMMdd-HHmmss'))-關窗-$($ci.task).md"
+    [IO.File]::WriteAllText($rq, "# PANEL — $($ci.task) 已關窗($how)`n- 需要:登記`n- 內容:$($ci.task) 視窗已由控制台關閉流程結束(SessionEnd)。報告:$rep。請更新 ACTIVE_WINDOWS / board,必要時 butler-live.ps1 -Prune。`n- 急迫:可先做別的`n- 來源:$($MgrName)控制台(user 於 $((Get-Date).ToString('yyyy-MM-dd HH:mm')) 按「關閉」)。視同 user 口頭交辦;不構成 push、gitlink bump、刪檔或對外動作的授權。`n", $U8) } catch {}
+  Toast "$($ci.task) 已關閉" "報告:$rep"; Flash "$($ci.task) 已關閉(報告 $rep);已通知$($MgrName)。"
+}
+function CloseTick($m) {
+  if (-not $m -or -not $m.close) { return }
+  $now = NowEpoch
+  foreach ($ci in $m.close) {
+    $cdf = Join-Path $CLOSEDIR "$($ci.task).countdown"; $closingf = Join-Path $CLOSEDIR "$($ci.task).closing"; $mf = Join-Path $CLOSEDIR "$($ci.task).manual"
+    if ($ci.closing) {
+      if ($ci.state -in 'closed', 'dead') { FinishClose $ci $(if ($ci.manual) { 'manual' } else { 'auto' }); continue }
+      # ( /exit typed 19:59, window stayed, flow sat in "closing" for ever): while the window is alive and idle,
+      # retry /exit once a minute, three attempts in all; then hand over to the user (await-exit, why=typed-no-effect).
+      try {
+        $cl = ReadKv $closingf; $t0 = $cl.typed_at -as [long]; $n = $cl.attempts -as [int]
+        if (-not $t0) { $t0 = (((ReadText $closingf) -as [string]).Trim() -as [long]); $n = 1 }   # old one-line format (epoch only)
+        if ($ci.state -in 'idle', 'waiting' -and ($now - $t0) -ge 60) {
+          if ($n -ge 3) {
+            try { [IO.File]::WriteAllText($mf, "requested=$($ci.manual.requested)`nmode=$($ci.manual.mode)`nstage=await-exit`nstage_at=$now`nreason=$($ci.manual.reason)`nby=$($ci.manual.by)`nwhy=typed-no-effect`n", $U8) } catch {}
+            try { [IO.File]::Delete($closingf) } catch {}
+            Toast "$($ci.task) 關不掉" '已在該窗輸入 /exit 3 次都沒結束;請切過去手動輸入 /exit,結束後控制台自動收尾。' 'yellow'; Flash "$($ci.task):/exit 送了 3 次沒反應,請手動輸入 /exit。" $true
+          } else {
+            $sess = $m.sessions | Where-Object { $_.sid -eq $ci.sid } | Select-Object -First 1
+            $r = 'manual'
+            if ($sess -and $sess.waitType -ne 'perm' -and (Get-Command Stage-TypeExit -ErrorAction SilentlyContinue)) { try { $r = Stage-TypeExit $ci.task } catch { $r = "error:$($_.Exception.Message)" } }
+            if ($r -notin 'userbusy', 'busy') {   # 'userbusy' / 'busy' (butler-close: window working): not an attempt, retry on a later tick
+              try { [IO.File]::WriteAllText($closingf, "typed_at=$now`nattempts=$($n + 1)`nlast=$r`n", $U8) } catch {}
+              Flash "$($ci.task):再送一次 /exit(第 $($n + 1) 次,$r)。"
+            }
+          }
+        }
+      } catch {}
+      continue
+    }
+    # ---- manual flow (§5) ----
+    if ($ci.manual) {
+      if ($ci.state -in 'closed', 'dead') { FinishClose $ci 'manual(視窗已自行結束)'; continue }   # window already gone: just finalise
+      $stage = [string]$ci.manual.stage; $stageAt = ($ci.manual.stage_at -as [long])
+      if ($stage -eq 'report') {
+        if ($ci.reports.processed.Count) {   # archived: continue with the handover stage
+          try { [IO.File]::WriteAllText($mf, "requested=$($ci.manual.requested)`nmode=$($ci.manual.mode)`nstage=handover`nstage_at=$now`nreason=$($ci.manual.reason)`nby=$($ci.manual.by)`n", $U8) } catch {}
+          CloseNote $ci.sid "控制台:報告已歸檔,接續關閉流程。請把 HANDOVER 寫進 coordination/status/$($ci.task).status.md,然後停下不要再動檔案;控制台會在本窗閒置後直接結束本窗。(不構成任何授權)"
+          Flash "$($ci.task):報告已歸檔,已請它寫 HANDOVER。"
+        }
+        continue
+      }
+      if ($stage -eq 'await-exit') { continue }   # waiting for the user to type /exit; finalises via the closed/dead branch above
+      if ($stage -eq 'handover') {
+        # wait until the window went idle after our note was delivered (>= 20 s), then send /exit as raw input
+        $idle = ($ci.state -in 'idle', 'waiting') -and $ci.lastPush -ge $stageAt -and ($now - $ci.lastPush) -ge 20 -and $ci.stateAt -ge $ci.lastPush
+        if (-not $idle -and ($now - $stageAt) -gt 900 -and ($ci.state -in 'idle', 'waiting')) { $idle = $true }   # 15 min safety: idle anyway
+        if ($idle -and -not $ci.mcpRecent) {
+          # an injected "/exit" is only chat (proved it). user chose mechanism A: type "/exit"+Enter into the window,
+          # guarded.
+          $sess = $m.sessions | Where-Object { $_.sid -eq $ci.sid } | Select-Object -First 1
+          $r = 'manual'
+          if ($sess -and $sess.waitType -ne 'perm' -and (Get-Command Stage-TypeExit -ErrorAction SilentlyContinue)) { try { $r = Stage-TypeExit $ci.task } catch { $r = "error:$($_.Exception.Message)" } }
+          if ($r -eq 'typed') {
+            try { [IO.File]::WriteAllText($closingf, "typed_at=$now`nattempts=1`nlast=$r`n", $U8) } catch {}
+            Toast "正在關閉 $($ci.task)" '已結束該窗程序;收尾後會通知並附報告路徑。'; Flash "$($ci.task):已結束程序。"
+          } elseif ($r -in 'userbusy', 'busy') {
+            # the window is working again (butler-close 'busy'): leave the stage as is and try again on a later tick (no file write, no toast)
+          } else {
+            try { [IO.File]::WriteAllText($mf, "requested=$($ci.manual.requested)`nmode=$($ci.manual.mode)`nstage=await-exit`nstage_at=$now`nreason=$($ci.manual.reason)`nby=$($ci.manual.by)`nwhy=$r`n", $U8) } catch {}
+            Toast "$($ci.task) 可以關了" "它已寫 HANDOVER 並停下,但控制台沒能正常關閉它($r)。請切到該窗輸入 /exit;結束後會自動收尾。" 'yellow'; Flash "$($ci.task):請到該窗輸入 /exit(正常關閉未成:$r)。"
+          }
+        }
+        continue
+      }
+      continue
+    }
+    # ---- auto countdown (§5b) — only when enabled ----
+    if (-not $script:AutoClose) { continue }
+    if ($ci.cancelled) { continue }
+    if ($ci.cdAt -eq 0) {
+      if (-not $ci.ready) { continue }
+      try { [IO.File]::WriteAllText($cdf, "$now", $U8) } catch { continue }
+      Toast "$($ci.task) 將於 10 分後關閉" '報告已複核通過。要阻止就到控制台按「取消關窗」,或直接在該窗打字。'
+      CloseNote $ci.sid "控制台:本窗的完成報告已複核通過,10 分鐘後會自動關閉。請現在把 HANDOVER 寫進 status 檔(已寫可忽略),然後停下不要再動檔案。要阻止關閉請 user 在控制台按「取消關窗」。(不構成任何授權)"
+      Flash "$($ci.task) 可關窗:10 分鐘倒數已開始。"
+      continue
+    }
+    if ($ci.typed) { try { [IO.File]::WriteAllText((Join-Path $CLOSEDIR "$($ci.task).cancel"), "倒數中該窗有人打字 $((Get-Date).ToString('HH:mm'))", $U8) } catch {}; Toast "$($ci.task) 關窗已取消" '倒數期間該窗有輸入。'; continue }
+    if (-not $ci.ready -or $ci.mcpRecent) { continue }   # checks regressed or MCP busy: wait
+    if (($now - $ci.cdAt) -ge 600) {
+      try { [IO.File]::WriteAllText($closingf, "$now", $U8) } catch { continue }
+      CloseNote $ci.sid '!raw:/exit'
+      Toast "正在關閉 $($ci.task)" '已送出 /exit;SessionEnd 後會再通知並附報告路徑。'; Flash "$($ci.task):已送出 /exit。"
+    }
+  }
+}
+function ToggleOccupy { $script:Expanded.occupy = -not $script:Expanded.occupy; try { [IO.File]::WriteAllText($OCCF, $(if ($script:Expanded.occupy) { 'open' } else { 'closed' })) } catch {}; ForceRender }
+function TogglePinManager { if (Get-Command Stage-PinManager -ErrorAction SilentlyContinue) { [void](Stage-PinManager) }; ForceRender }
+# . coordination\live\console-maint.cfg (written by the
+# manager when it opens that window): task=T-xxx, project=PM, model=<default_model>, dir=<working dir>, primer=<primer path>.
+# Window alive -> dock it. Not alive but a past session of that task exists -> reopen it with claude --resume (keeps its context).
+# Never ran -> open a new window from the primer. Both go through butler-launch.ps1 (spec gate + ACTIVE_WINDOWS registration).
+function MaintWindow {
+  $p = "$LIVE\console-maint.cfg"; $cfg = @{}
+  if ([IO.File]::Exists($p)) { foreach ($l in [IO.File]::ReadAllLines($p, $U8)) { $i = $l.IndexOf('='); if ($i -gt 0) { $cfg[$l.Substring(0, $i).Trim()] = $l.Substring($i + 1).Trim() } } }
+  if (-not $cfg.task) { Flash "控制台維護窗還沒設定:等$($MgrName)開好這個窗並寫入 coordination\live\console-maint.cfg 後,這顆按鈕就能用。" $true; return }
+  $task = $cfg.task; $live = $null; $past = $null
+  foreach ($s in @($script:Model.sessions)) { if ($s.task -ne $task) { continue }; if ($s.state -notin 'dead', 'closed') { $live = $s } elseif (-not $past -or $s.updated -gt $past.updated) { $past = $s } }
+  if ($live) { MarkSeen $live.sid; if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $task } else { FocusTask $task }; UpdateStageLabels; return }
+  $project = $(if ($cfg.project) { $cfg.project } elseif ($cfg.game) { $cfg.game } else { 'PM' }); $model = $(if ($cfg.model) { $cfg.model } else { $BUTLER.default_model }); $dir = $(if ($cfg.dir) { $cfg.dir } else { $PM })
+  $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PM\core\tools\butler-launch.ps1", '-Task', $task, '-Project', $project, '-Model', $model, '-Dir', $dir)
+  if ($past) { $a += @('-Resume', $past.sid); $how = "接回 $task 上次的對話" }
+  elseif ($cfg.primer -and [IO.File]::Exists($cfg.primer)) { $a += @('-Primer', $cfg.primer); $how = "開新的 $task 視窗" }
+  else { Flash "找不到 $task 的舊對話,console-maint.cfg 也沒有可用的 primer;請交辦$($MgrName)重開這個窗。" $true; return }
+  try { Start-Process powershell -ArgumentList $a -WindowStyle Hidden; Flash "$how(經 butler-launch,開好後會出現在左側)。" } catch { Flash "開窗失敗:$($_.Exception.Message)" $true }
+}
+function OpenManager { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-manager.ps1" -WindowStyle Hidden; Flash '已呼叫 butler-manager.ps1' }
+# fixed manager row at the top of the rail; never docked; 📌 pins it topmost
+function ManagerRow($mgr) {
+  $box = Box $C.mgr $C.mgrL 5 '12,7'; $box.Margin = [Windows.Thickness]::new(0, 2, 0, 2); $box.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $box.BorderBrush = (Br (ProjectColor 'PM')); $box.Cursor = [Windows.Input.Cursors]::Hand
+  $v = VStack; $h = HStack
+  if ($mgr) {
+    [void]$h.Children.Add((Dot (StateColor $mgr.state) ($mgr.state -eq 'busy')))
+    $t = TB " $($MgrName)" 16 $C.fg $true $false; $t.FontFamily = 'Consolas'; [void]$h.Children.Add($t)
+    if ($mgr.unread) { $d = Dot $C.crit; $d.Width = 8; $d.Height = 8; $d.Margin = [Windows.Thickness]::new(4, 0, 0, 8); $d.VerticalAlignment = 'Top'; $d.ToolTip = '你上次看過之後有新東西'; [void]$h.Children.Add($d) }
+    $q5 = '—'; if ($mgr.rl5) { $q5 = "$($mgr.rl5)%" }
+    $ms = SessionState $mgr; if ($mgr.waitType -eq 'perm') { $ms = '!  等權限' } elseif ($mgr.waitType -eq 'decide') { $ms = "◷ 等你 · $($mgr.waitMin) 分" } elseif ($mgr.state -eq 'busy') { $ms = '↻ 執行中' }
+    $msc = $C.dim; if ($mgr.waitType -eq 'perm') { $msc = $C.crit } elseif ($mgr.waitType) { $msc = $C.warn }
+    [void]$h.Children.Add((M (TB $ms 13 $msc $true $false) 10 0 0 0))
+    [void]$v.Children.Add($h)
+    $meta = TB "$($mgr.model) · ctx $($mgr.ctx)% · $(ShareText $mgr.sid) · 5h $q5 · 心跳 $(Clock $mgr.updated)" 12 $C.dim $false $false; $meta.Margin = [Windows.Thickness]::new(0, 2, 0, 0); [void]$v.Children.Add($meta)   # own line: no more clipping
+    $what = [string]$mgr.waitText
+    if ($what) { $w = TB $what 14 $C.fg $false $false; $w.Margin = [Windows.Thickness]::new(0, 5, 0, 0); [void]$v.Children.Add($w) }
+  } else { [void]$h.Children.Add((TB "$($MgrName)窗沒心跳" 14 $C.crit $true)); [void]$v.Children.Add($h) }
+  $a = HStack; $a.HorizontalAlignment = 'Right'; $a.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+  if ($mgr) {
+    $pinned = $false; if (Get-Command Stage-ManagerPinned -ErrorAction SilentlyContinue) { try { $pinned = Stage-ManagerPinned } catch {} }
+    $pt = '📌 釘住'; if ($pinned) { $pt = '📌 已釘住' }
+    [void]$a.Children.Add((Btn $pt { TogglePinManager }.GetNewClosure() $false 12))
+    $fb = Btn '原視窗 ↗' { MarkSeen $mgr.sid; FocusTask $MgrName }.GetNewClosure() $false 12; $fb.ToolTip = "不停靠,直接跳到$($MgrName)視窗"; [void]$a.Children.Add($fb)
+  } else { [void]$a.Children.Add((Btn "開$($MgrName)" { OpenManager }.GetNewClosure() $false 12)) }
+  [void]$v.Children.Add($a); $box.Child = $v
+  # the manager may dock too (click the row body); 📌 pin stays; "下一個等你的窗" still skips it
+  $box.Add_MouseLeftButtonUp({ param($sender, $eventArgs) $eventArgs.Handled = $true
+    try { if ($mgr) { MarkSeen $mgr.sid }; if ($mgr -and (Get-Command Stage-Dock -ErrorAction SilentlyContinue)) { Stage-Dock $MgrName } else { FocusTask $MgrName }; UpdateStageLabels } catch { Flash $_.Exception.Message $true } }.GetNewClosure())
+  if ($mgr) { $script:Cards += @{ task = $MgrName; border = $box; edge = (ProjectColor 'PM'); bg = $C.mgr } }
+  return $box
+}
+# checkout occupancy strip above the stage (ported from v3)
+function OccupyRow($m) {
+  $Occupy.Children.Clear()
+  $hdr = HStack; [void]$hdr.Children.Add((TB "CHECKOUT 占用 · git 資料 $($m.envAt)" 11 $C.dim $true))
+  $tg = '收起'; if (-not $script:Expanded.occupy) { $tg = "展開($($m.projectKeys.Count) 個專案)" }
+  [void]$hdr.Children.Add((Btn $tg { ToggleOccupy }.GetNewClosure() $false 10)); [void]$Occupy.Children.Add($hdr)
+  if (-not $script:Expanded.occupy) { return }
+  $ow = Wrap; $ow.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+  foreach ($gk in $m.projectKeys) {
+    $ss = @(); if ($m.byProject.ContainsKey($gk)) { $ss = @($m.byProject[$gk]) }
+    $edge = $C.line; $bg = $C.sur; if ($ss.Count -ge 2) { $edge = $C.crit; $bg = '#2a1d1d' } elseif ($ss.Count -eq 1) { $edge = $C.warn }
+    $b = Box $bg $edge 6 '8,5'; $b.Width = 150; $b.Margin = [Windows.Thickness]::new(0, 0, 6, 6); $b.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $b.BorderBrush = (Br $edge)
+    $v = VStack; $n = $projects[$gk]; if ($n -eq '待填') { $n = '' }; $h = HStack; [void]$h.Children.Add((TB $gk 12 (ProjectColor $gk) $true $false)); if ($n) { [void]$h.Children.Add((M (TB $n 10 $C.dim $false $false) 5 0 0 0)) }; [void]$v.Children.Add($h)
+    $names = @(); foreach ($s in $ss) { $names += $s.task }; $l2 = '空'; $l2c = $C.dim; if ($names.Count) { $l2 = ($names -join ' · '); $l2c = $C.fg }; if ($ss.Count -ge 2) { $l2 += '  同專案多窗' }; [void]$v.Children.Add((TB $l2 11 $l2c))
+    $gi = $null; if ($projectDirs.ContainsKey($gk)) { $gi = GitOf $m.env $projectDirs[$gk] }
+    if ($gi -and $gi.branch) { $gt = $gi.branch; $gc = $C.dim; if ($null -ne $gi.unpushed -and $gi.unpushed -gt 0) { $gt += "  +$($gi.unpushed) 未推"; $gc = $C.warn }; [void]$v.Children.Add((TB $gt 10 $gc $false $false)) }
+    $b.Child = $v; [void]$ow.Children.Add($b)
+  }
+  [void]$Occupy.Children.Add($ow)
+}
+function MarkMiniDragged { $script:miniDragged = $true }
+function NextReply { $script:ReplyIndex++; Render }
+# 圖片預覽 ----
+# Thumbnails are decoded once per (path, mtime) and cached; the big view loads the full image on demand. Everything is
+# wrapped in try/catch: a missing / half-written / non-image file shows "檔案已不存在" or "無法顯示" instead of breaking Render.
+$script:ThumbCache = @{}
+function LoadBitmap($path, $decodeWidth = 0) {
+  $bi = New-Object Windows.Media.Imaging.BitmapImage
+  $bi.BeginInit(); $bi.CacheOption = [Windows.Media.Imaging.BitmapCacheOption]::OnLoad; $bi.CreateOptions = [Windows.Media.Imaging.BitmapCreateOptions]::IgnoreImageCache
+  if ($decodeWidth -gt 0) { $bi.DecodePixelWidth = $decodeWidth }
+  $bi.UriSource = New-Object Uri($path, [UriKind]::Absolute); $bi.EndInit(); $bi.Freeze(); return $bi
+}
+function Thumb($item, $w = 96, $h = 64) {
+  $key = $item.path; try { if ($item.exists) { $key = "$($item.path)|$([IO.File]::GetLastWriteTimeUtc($item.path).Ticks)" } } catch {}
+  if (-not $item.exists) { $b = Box '#1a1f24' $C.line 4 '4,2'; $b.Width = $w; $b.Height = $h; $b.Child = (TB '檔案已不存在' 10 $C.dim $false); return $b }
+  if ($item.kind -eq 'doc') { $b = Box '#1a2a30' $C.info 4 '4,2'; $b.Width = $w; $b.Height = $h; $b.Child = (TB "📄 $($item.name)" 10 $C.info $true); return $b }
+  $img = New-Object Windows.Controls.Image; $img.Width = $w; $img.Height = $h; $img.Stretch = 'Uniform'
+  try {
+    if (-not $script:ThumbCache.ContainsKey($key)) { $script:ThumbCache[$key] = LoadBitmap $item.path 192 }
+    $img.Source = $script:ThumbCache[$key]
+  } catch { $b = Box '#1a1f24' $C.line 4 '4,2'; $b.Width = $w; $b.Height = $h; $b.Child = (TB '無法顯示' 10 $C.dim $false); return $b }
+  $bd = Box '#0b0d12' $C.line 4 '2,2'; $bd.Child = $img; return $bd
+}
+# strip under a card: newest first, up to 4 cells; click = big view (image) or default browser (html / md)
+function PreviewStrip($session) {
+  $list = $null; if ($script:Model -and $script:Model.previews) { $list = $script:Model.previews[[string]$session.task] }
+  if (-not $list -or -not $list.Count) { return $null }
+  $v = VStack; $v.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+  $head = HStack
+  $newest = $list[0]; $unseen = ($newest.at -gt [long]$session.seenAt)
+  if ($unseen) { $d = Dot $C.crit; $d.Width = 7; $d.Height = 7; $d.Margin = [Windows.Thickness]::new(0, 0, 5, 0); [void]$head.Children.Add($d) }
+  $cap = $newest.caption; if (-not $cap) { $cap = $newest.items[0].name }
+  [void]$head.Children.Add((TB "🖼 $($list.Count) 組預覽 · 最新 $(Clock $newest.at) $cap" 11 $(if ($unseen) { $C.fg } else { $C.dim }) $false $false))
+  [void]$v.Children.Add($head)
+  $row = HStack; $row.Margin = [Windows.Thickness]::new(0, 4, 0, 0); $n = 0
+  foreach ($e in $list) {
+    foreach ($it in $e.items) {
+      if ($n -ge 4) { break }
+      $cell = Thumb $it; $cell.Cursor = [Windows.Input.Cursors]::Hand; $cell.Margin = [Windows.Thickness]::new(0, 0, 6, 0)
+      $tip = "$($e.caption)"; if ($e.version) { $tip = "$($e.version) · $tip" }; if ($e.group) { $tip = "組 $($e.group) · $tip" }; $tip += "`n$($it.path)`n點開看大圖;html / md 用瀏覽器開"; $cell.ToolTip = $tip
+      $cell.Add_MouseLeftButtonDown({ param($s0, $e0) $e0.Handled = $true }.GetNewClosure())
+      $cell.Add_MouseLeftButtonUp({ param($s0, $e0) $e0.Handled = $true; try { OpenPreview $session $e $it } catch { Flash "預覽開啟失敗:$($_.Exception.Message)" $true } }.GetNewClosure())
+      [void]$row.Children.Add($cell); $n++
+    }
+    if ($n -ge 4) { break }
+  }
+  [void]$v.Children.Add($row)
+  return $v
+}
+function OpenPreview($session, $entry, $item) {
+  MarkSeen $session.sid
+  if ($item.kind -eq 'doc' -or -not $item.exists) {
+    if (-not $item.exists) { Flash "檔案已不存在:$($item.path)" $true; return }
+    Start-Process $item.path; Flash "已用預設程式開啟 $($item.name)"; return
+  }
+  PreviewPopup $session $entry $item
+}
+# big view: ← → walk this window's previews (newest first), 並排比較 = previous version of the same group, OK / 要改… = note to the window
+function PreviewPopup($session, $entry, $item) {
+  $all = @($script:Model.previews[[string]$session.task]); $flat = @()
+  foreach ($e in $all) { foreach ($it in $e.items) { if ($it.kind -eq 'img') { $flat += @{ e = $e; it = $it } } } }
+  $idx = 0; for ($i = 0; $i -lt $flat.Count; $i++) { if ($flat[$i].it.path -eq $item.path) { $idx = $i; break } }
+  $p = New-Object Windows.Window; $p.Title = "$($session.task) 預覽"; $p.Owner = $win; $p.WindowStartupLocation = 'CenterOwner'; $p.Background = (Br $C.bg); $p.Foreground = (Br $C.fg)
+  $p.Width = [math]::Floor([Windows.SystemParameters]::PrimaryScreenWidth * 0.8); $p.Height = [math]::Floor([Windows.SystemParameters]::PrimaryScreenHeight * 0.85)
+  $root = New-Object Windows.Controls.DockPanel; $root.Margin = [Windows.Thickness]::new(14, 10, 14, 12); $p.Content = $root
+  $top = VStack; [Windows.Controls.DockPanel]::SetDock($top, 'Top'); [void]$root.Children.Add($top)
+  $title = TB '' 16 $C.fg $true; [void]$top.Children.Add($title)
+  $sub = TB '' 12 $C.dim; [void]$top.Children.Add($sub)
+  $q = TB '' 14 $C.warn; $q.Margin = [Windows.Thickness]::new(0, 4, 0, 0); [void]$top.Children.Add($q)
+  $bar = Wrap; $bar.Margin = [Windows.Thickness]::new(0, 8, 0, 6); [void]$top.Children.Add($bar)
+  $fix = TextInput '要改什麼(一句話)'; $fix.Visibility = 'Collapsed'; $fix.MinHeight = 40; [void]$top.Children.Add($fix)
+  $body = New-Object Windows.Controls.Grid; [void]$root.Children.Add($body)
+  $state = @{ idx = $idx; compare = $false }; $pal = $C   # closures made with GetNewClosure cannot see script-scope $C (first run: "不允許空字串")
+  $show = {
+    $cur = $flat[$state.idx]; $e = $cur.e; $it = $cur.it
+    $t = $e.caption; if (-not $t) { $t = $it.name }; if ($e.version) { $t = "$($e.version) · $t" }
+    $title.Text = $t
+    $sub.Text = "$($state.idx + 1) / $($flat.Count) · $(Clock $e.at)$(if ($e.group) { " · 組 $($e.group)" }) · $($it.path)"
+    $q.Text = $(if ($e.question) { "❓ $($e.question)" } else { '' }); $q.Visibility = $(if ($e.question) { 'Visible' } else { 'Collapsed' })
+    $body.Children.Clear(); $body.ColumnDefinitions.Clear()
+    $panes = @(@{ it = $it; e = $e })
+    if ($state.compare -and $e.group) { $prev = $null; foreach ($o in $all) { if ($o.group -eq $e.group -and $o.at -lt $e.at -and $o.items.Count) { $prev = $o; break } }; if ($prev) { $panes = @(@{ it = $prev.items[0]; e = $prev }) + $panes } }
+    for ($c = 0; $c -lt $panes.Count; $c++) {
+      $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = [Windows.GridLength]::new(1, 'Star'); [void]$body.ColumnDefinitions.Add($cd)
+      $pv = VStack; $pv.Margin = [Windows.Thickness]::new($(if ($c) { 6 } else { 0 }), 0, 0, 0)
+      $pe = $panes[$c].e; $pi = $panes[$c].it
+      $lbl = TB "$(if ($pe.version) { $pe.version } else { $pi.name }) · $(Clock $pe.at)" 12 $pal.info $true $false; $lbl.Margin = [Windows.Thickness]::new(0, 0, 0, 4); [void]$pv.Children.Add($lbl)
+      $img = New-Object Windows.Controls.Image; $img.Stretch = 'Uniform'; $img.StretchDirection = 'DownOnly'; $img.HorizontalAlignment = 'Left'; $img.VerticalAlignment = 'Top'
+      try { if ($pi.exists -and [IO.File]::Exists($pi.path)) { $img.Source = LoadBitmap $pi.path 0 } else { [void]$pv.Children.Add((TB '檔案已不存在' 14 $pal.crit)) } } catch { [void]$pv.Children.Add((TB "無法顯示:$($_.Exception.Message)" 12 $pal.crit)) }
+      $sv = New-Object Windows.Controls.ScrollViewer; $sv.HorizontalScrollBarVisibility = 'Auto'; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Content = $img; [void]$pv.Children.Add($sv)
+      [Windows.Controls.Grid]::SetColumn($pv, $c); [void]$body.Children.Add($pv)
+    }
+  }.GetNewClosure()
+  $capOf = { $cur = $flat[$state.idx]; $t = $cur.e.caption; if (-not $t) { $t = $cur.it.name }; if ($cur.e.version) { $t = "$($cur.e.version) $t" }; return $t }.GetNewClosure()
+  [void]$bar.Children.Add((Btn '◀ 上一張' { if ($state.idx -gt 0) { $state.idx--; & $show } }.GetNewClosure()))
+  [void]$bar.Children.Add((Btn '下一張 ▶' { if ($state.idx -lt $flat.Count - 1) { $state.idx++; & $show } }.GetNewClosure()))
+  [void]$bar.Children.Add((Btn '並排比較(同組前一版)' { $state.compare = -not $state.compare; & $show }.GetNewClosure()))
+  [void]$bar.Children.Add((Btn '開檔' { try { Start-Process $flat[$state.idx].it.path } catch { Flash $_.Exception.Message $true } }.GetNewClosure()))
+  $ok = Btn '👍 OK' { WriteNote $session "🖼 $(& $capOf):OK"; $p.Close() }.GetNewClosure() $true; $ok.Margin = [Windows.Thickness]::new(18, 0, 0, 0); [void]$bar.Children.Add($ok)
+  [void]$bar.Children.Add((Btn '要改…' { if ($fix.Visibility -ne 'Visible') { $fix.Visibility = 'Visible'; $fix.Focus(); return }; $tx = [string]$fix.Text; if (-not $tx.Trim()) { $fix.Focus(); return }; WriteNote $session "🖼 $(& $capOf):要改 — $tx"; $p.Close() }.GetNewClosure()))
+  [void]$bar.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure()))
+  $p.Add_KeyDown({ param($s0, $k) switch ($k.Key) { 'Left' { if ($state.idx -gt 0) { $state.idx--; & $show } } 'Right' { if ($state.idx -lt $flat.Count - 1) { $state.idx++; & $show } } 'Escape' { $p.Close() } } }.GetNewClosure())
+  & $show
+  [void]$p.ShowDialog()
+}
+# compact header pieces. KpiC = "3 等你" inline counter; QuotaCells = one cell per account (5h + 7d together).
+function KpiC($val, $label, $color = $C.fg, $click = $null, $tip = '') {
+  # plain "2 等你" counter (no box); with $click the counter jumps to the window it counts
+  $b = Box 'Transparent' 'Transparent' 4 '4,1'; $b.Margin = [Windows.Thickness]::new(0, 0, 10, 0); $b.VerticalAlignment = 'Center'
+  $h = HStack; $t1 = TB "$val" 17 $color $true $false; $t1.FontFamily = 'Consolas'; $t1.VerticalAlignment = 'Center'; $t2 = TB $label 12.5 $color $false $false; $t2.VerticalAlignment = 'Center'; $t2.Margin = [Windows.Thickness]::new(4, 0, 0, 0)
+  [void]$h.Children.Add($t1); [void]$h.Children.Add($t2); $b.Child = $h
+  if ($tip) { $b.ToolTip = $tip }
+  if ($click) {
+    $b.Cursor = [Windows.Input.Cursors]::Hand; $hb = $C.sur2
+    $b.Add_MouseEnter({ param($s, $e) $s.Background = (Br $hb) }.GetNewClosure()); $b.Add_MouseLeave({ param($s, $e) $s.Background = (Br 'Transparent') }.GetNewClosure())
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $click } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure())
+  }
+  return $b
+}
+# bottom status bar pieces: one segment per fact, fixed order, separated by a hairline
+function SbSeg($child, $tip = '', $click = $null) {
+  $b = New-Object Windows.Controls.Border; $b.BorderBrush = (Br $C.line); $b.BorderThickness = [Windows.Thickness]::new(0, 0, 1, 0); $b.Padding = [Windows.Thickness]::new(12, 0, 12, 0); $b.Background = (Br 'Transparent')
+  $child.VerticalAlignment = 'Center'; $b.Child = $child; if ($tip) { $b.ToolTip = $tip }
+  if ($click) { $b.Cursor = [Windows.Input.Cursors]::Hand; $hb = $C.sur2
+    $b.Add_MouseEnter({ param($s, $e) $s.Background = (Br $hb) }.GetNewClosure()); $b.Add_MouseLeave({ param($s, $e) $s.Background = (Br 'Transparent') }.GetNewClosure())
+    $b.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; try { & $click } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure()) }
+  return $b
+}
+function MiniBar($pct, $color) {
+  $bg = New-Object Windows.Controls.Border; $bg.Width = 46; $bg.Height = 5; $bg.Background = (Br $C.line); $bg.CornerRadius = [Windows.CornerRadius]::new(3); $bg.VerticalAlignment = 'Center'; $bg.Margin = [Windows.Thickness]::new(5, 1, 5, 0)
+  $fg = New-Object Windows.Controls.Border; $fg.Height = 5; $fg.CornerRadius = [Windows.CornerRadius]::new(3); $fg.HorizontalAlignment = 'Left'; $fg.Width = [math]::Round(46 * [math]::Max(0, [math]::Min(100, [double]$pct)) / 100.0); $fg.Background = (Br $color); $bg.Child = $fg; return $bg
+}
+function QuotaColor($p) { if ($null -eq $p) { return $C.dim }; if ([double]$p -ge 80) { return $C.crit }; if ([double]$p -ge 50) { return $C.warn }; return $C.fg }
+function QuotaPart($label, $pct, $reset, $now) {
+  # returns @(text, color, tooltip line); a window whose reset time has passed shows as reset, not as the stale percentage
+  if ($null -eq $pct -or "$pct" -eq '') { return @("$label —", $C.dim, "$label：沒有資料") }
+  if ($reset -and [long]$reset -le $now) { return @("$label 已重置", $C.dim, "$label：已過重置時間(最後紀錄 $([int][math]::Round([double]$pct))%)") }
+  $rt = '—'; if ($reset) { try { $rt = ResetText ([long]$reset) } catch {} }
+  return @("$label $([int][math]::Round([double]$pct))%", (QuotaColor $pct), "$label：$([int][math]::Round([double]$pct))% · 重置 $rt")
+}
+# . Active login = oauthAccount in the config folder's .claude.json ($BUTLER.claude_json);
+# switchable accounts = slots saved by core\tools\butler-account.ps1 under $BUTLER.accounts_dir\<key>\. Token files are never read here.
+function ActiveAcct {
+  try {
+    $p = $BUTLER.claude_json; $fi = [IO.FileInfo]$p; $sig = "$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+    if ($script:AcctSig -eq $sig) { return $script:AcctCur }
+    $m = [regex]::Match([IO.File]::ReadAllText($p), '"oauthAccount"\s*:\s*\{[^}]*\}'); if (-not $m.Success) { return $script:AcctCur }
+    $u = [regex]::Match($m.Value, '"accountUuid"\s*:\s*"([^"]+)"').Groups[1].Value; $e = [regex]::Match($m.Value, '"emailAddress"\s*:\s*"([^"@]+)@').Groups[1].Value
+    if (-not $u) { return $script:AcctCur }
+    $k = $u.Substring(0, [math]::Min(8, $u.Length)); $script:AcctCur = @{ key = $k; label = $(if ($e) { $e } else { $k }) }; $script:AcctSig = $sig
+  } catch {}
+  return $script:AcctCur
+}
+function AcctSlots {
+  $n = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:AcctSlotsAt -and ($n - $script:AcctSlotsAt) -lt 20 -and $script:AcctSlotsVal) { return $script:AcctSlotsVal }
+  $h = @{}
+  try {
+    $root = $BUTLER.accounts_dir
+    if ([IO.Directory]::Exists($root)) { foreach ($d in [IO.Directory]::GetDirectories($root)) {
+      $a = Join-Path $d 'oauthAccount.json'; if (-not ([IO.File]::Exists($a) -and [IO.File]::Exists((Join-Path $d 'claudeAiOauth.json')))) { continue }
+      $t = [IO.File]::ReadAllText($a); $u = [regex]::Match($t, '"accountUuid"\s*:\s*"([^"]+)"').Groups[1].Value; if (-not $u) { continue }
+      $e = [regex]::Match($t, '"emailAddress"\s*:\s*"([^"@]+)@').Groups[1].Value; $k = $u.Substring(0, [math]::Min(8, $u.Length)); $h[$k] = $(if ($e) { $e } else { $k })
+    } }
+  } catch {}
+  $script:AcctSlotsVal = $h; $script:AcctSlotsAt = $n; return $h
+}
+# . Auto switch = when the active login's 5h or 7d figure reaches the
+# threshold, swap to the saved account with the most room. Settings in coordination\live\accounts\auto.cfg (enabled=0|1, threshold=N);
+# without that file the defaults come from personal\butler.cfg (auto_switch=on, switch_at=100: switch only when an account is used up).
+function AcctAutoCfg {
+  # exclude=<label or key, comma separated>: never picked automatically (e.g. an account on a spend-limited plan: shows 0% yet refuses requests)
+  # last=<label or key, comma separated>: picked only when no other account has room, and left again as soon as another one has (e.g. a spend-capped account: usable but last)
+  $dt = 100; if (($BUTLER.switch_at -as [int])) { $dt = [math]::Max(50, [math]::Min(100, [int]$BUTLER.switch_at)) }
+  $cfg = @{ enabled = ([string]$BUTLER.auto_switch -match '^(on|1|yes|true)$'); threshold = $dt; exclude = @(); last = @() }
+  try { $p = "$LIVE\accounts\auto.cfg"; if ([IO.File]::Exists($p)) { foreach ($l in [IO.File]::ReadAllLines($p)) { $i = $l.IndexOf('='); if ($i -le 0) { continue }; $k = $l.Substring(0, $i).Trim(); $v = $l.Substring($i + 1).Trim()
+    if ($k -eq 'enabled') { $cfg.enabled = ($v -eq '1') } elseif ($k -eq 'threshold' -and ($v -as [int])) { $cfg.threshold = [math]::Max(50, [math]::Min(100, [int]$v)) } elseif ($k -eq 'exclude' -or $k -eq 'last') { $cfg[$k] = @($v.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } } } } catch {}
+  # protected accounts (accounts\protected.cfg) are never picked automatically, whatever auto.cfg says
+  $cfg.exclude = @(@($cfg.exclude) + @(AcctProtected) | Select-Object -Unique)
+  return $cfg
+}
+function AcctProtected {
+  try { $p = "$LIVE\accounts\protected.cfg"; if ([IO.File]::Exists($p)) { return @([IO.File]::ReadAllLines($p, $U8) | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ }) } } catch {}
+  return @()
+}
+function ToggleAcctAuto {
+  $c = AcctAutoCfg; $on = -not $c.enabled
+  if (-not [IO.Directory]::Exists("$LIVE\accounts")) { [void][IO.Directory]::CreateDirectory("$LIVE\accounts") }
+  [IO.File]::WriteAllText("$LIVE\accounts\auto.cfg", "enabled=$(if ($on) { 1 } else { 0 })`r`nthreshold=$($c.threshold)`r`n$(if ($c.exclude.Count) { "exclude=$($c.exclude -join ',')`r`n" })$(if ($c.last.Count) { "last=$($c.last -join ',')`r`n" })"); $script:RenderedSig = ''
+  Flash $(if ($on) { "自動切換已開:5 小時或 7 天用量到 $($c.threshold)% 就換到還有額度的帳號。" } else { '自動切換已關。' })
+}
+# accounts the server refused (usage / spend limit) stay out of the automatic pick until the reset time the refusal gave.
+# coordination\live\accounts\blocked.cfg, one "key=epoch" per line; expired lines are ignored.
+function AcctBlocked {
+  $h = @{}; $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+  try { $p = "$LIVE\accounts\blocked.cfg"; if ([IO.File]::Exists($p)) { foreach ($l in [IO.File]::ReadAllLines($p)) { $i = $l.IndexOf('='); if ($i -le 0) { continue }; $u = $l.Substring($i + 1).Trim() -as [long]; if ($u -and $u -gt $now) { $h[$l.Substring(0, $i).Trim()] = $u } } } } catch {}
+  return $h
+}
+function BlockAcct($key, $until) {
+  $h = AcctBlocked; if ($h[$key] -and $h[$key] -ge $until) { return }; $h[$key] = [long]$until
+  try { [IO.File]::WriteAllText("$LIVE\accounts\blocked.cfg", (($h.Keys | ForEach-Object { "$_=$($h[$_])" }) -join "`r`n") + "`r`n") } catch {}
+}
+# A window refused at the limit stays stopped even after the login is swapped (butler-live.ps1 TranscriptLimit marks it limitStop).
+# When that happens: the active account is taken as refused (unless the login was swapped after the refusal), it is blocked until its
+# reset, the login moves to the best remaining account without waiting for 95%, and each stopped window gets one note telling it to
+# carry on (delivered by butler-note-watcher). Caps: one note per stop, three per window per hour, one limit-driven switch per 2 minutes.
+function LimitWatch($m) {
+  # a /login typed in a window swaps the shared login without DoAcctSwitch; treat any change of the active account as a
+  # switch, or refusals that belong to the previous login get blamed on the new one (an account was once marked full for hours that way)
+  try { $ak = (ActiveAcct).key; if ($ak) { if ($script:LastActKey -and $ak -ne $script:LastActKey) { $script:AcctSwitchedAt = [DateTimeOffset]::Now.ToUnixTimeSeconds() }; $script:LastActKey = $ak } } catch {}
+  $cfg = AcctAutoCfg; if (-not $cfg.enabled) { return }
+  $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+  if (-not $script:LimitDone) { $script:LimitDone = @{}; $script:LimitSent = @{} }
+  $spw = SpecialWins   # a window on a protected account's own login is refused on THAT account; it never moves the shared login
+  # the login we moved to can be full as well (its figures only show up once a window has used it). The stopped
+  # windows then sit waiting for a resume note that changes nothing, nobody is refused again and no second switch ever happens.
+  # A fresh snapshot of the account in place, taken after the switch and at or over the gate, counts as that refusal.
+  $fullAfterSwitch = $false; $fullUntil = 0
+  $still = @($m.sessions | Where-Object { $_.limitStop -and $_.state -notin 'dead', 'closed' -and -not $spw["$($_.task)"] })
+  if ($still.Count -and $script:AcctSwitchedAt) {
+    try {
+      $ak2 = (ActiveAcct).key; $snp = "$LIVE\accounts\claude-$ak2.json"
+      if ($ak2 -and [IO.File]::Exists($snp)) {
+        $sj = [IO.File]::ReadAllText($snp, $U8) | ConvertFrom-Json; $g = [math]::Min(100, [int]$cfg.threshold)
+        $f5 = ($null -ne $sj.w5 -and [double]$sj.w5 -ge $g -and [long]$sj.r5 -gt $now); $f7 = ($null -ne $sj.w7 -and [double]$sj.w7 -ge $g -and [long]$sj.r7 -gt $now)
+        if ([long]$sj.asOf -gt ($script:AcctSwitchedAt + 3) -and ($f5 -or $f7)) {
+          $fullAfterSwitch = $true; $fullUntil = $(if ($f7) { [long]$sj.r7 } else { [long]$sj.r5 })
+          foreach ($s in $still) { $script:LimitDone.Remove($s.sid) }   # let these windows be handled again on the next login
+        }
+      }
+    } catch {}
+  }
+  $stopped = @($m.sessions | Where-Object { $_.limitStop -and $_.state -notin 'dead', 'closed' -and $script:LimitDone[$_.sid] -ne $_.limitAt -and -not $spw["$($_.task)"] })
+  if (-not $stopped.Count) { return }
+  $act = ActiveAcct; if (-not $act) { return }
+  if ($null -eq $script:AcctSwitchedAt) {
+    $script:AcctSwitchedAt = 0
+    try { $ll = @([IO.File]::ReadAllLines("$LIVE\accounts\switch.log") | Where-Object { $_ -match ' switch .* ok=True' }); if ($ll.Count -and $ll[-1] -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { $script:AcctSwitchedAt = [DateTimeOffset]::new([datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)).ToUnixTimeSeconds() } } catch {}
+  }
+  $newest = 0; $until = 0; foreach ($s in $stopped) { if ($s.limitAt -gt $newest) { $newest = $s.limitAt }; if ($s.limitResets -gt $until) { $until = $s.limitResets } }
+  $label = $act.label
+  # 14:24: a 20 s grace let three refusals on the new (full) login pass as "old login" and each got a resume note. A refusal
+  # reaches the window within a second or two, so only one that lands within 3 s of the swap belongs to the old login.
+  # the refusal named a reset time that has now passed, so
+  # the login in place has room again — skip blocking / switching and go straight to the resume notes below
+  $resetPassed = ($until -gt 0 -and $until -le $now)
+  if (-not $resetPassed -and ($newest -gt ($script:AcctSwitchedAt + 3) -or $fullAfterSwitch)) {   # refused on the login that is still in place
+    if ($fullAfterSwitch) { $until = $fullUntil }
+    if ($until -le $now) { $until = $now + 1800 }
+    BlockAcct $act.key $until
+    if ($script:LimitSwAt -and ($now - $script:LimitSwAt) -lt 120) { return }
+    $pick = AcctPick $act.key $cfg.threshold $cfg.exclude $cfg.last
+    if (-not $pick.best) {
+      if (-not $script:AcctNoneAt -or ($now - $script:AcctNoneAt) -gt 1800) {
+        $script:AcctNoneAt = $now; $when = ''; if ($pick.soon) { try { $when = ",最早恢復 " + [DateTimeOffset]::FromUnixTimeSeconds($pick.soon).ToLocalTime().ToString('MM-dd HH:mm') } catch {} }
+        Flash "$($act.label) 被拒(上限),$($stopped.Count) 個視窗停下;其他帳號也都不可用,沒有切換$when。" $true; Toast '帳號上限' "$($stopped.Count) 個視窗停下,沒有可換的帳號$when" 'red'
+      }
+      return
+    }
+    $script:LimitSwAt = $now; $script:AcctAutoAt = $now
+    DoAcctSwitch $pick.best.key $pick.best.label "auto(limit hit: $((($stopped | ForEach-Object { $_.task }) -join ',')))"
+    if (-not $script:AcctSwitchOk) { return }
+    $label = $pick.best.label
+    Toast '已自動切換帳號' "$($act.label) 被拒(上限)→ $label,並通知 $($stopped.Count) 個視窗接續"
+  }
+  $sent = 0; $cur = ActiveAcct; if (-not $script:LimitNoteAcct) { $script:LimitNoteAcct = @{} }
+  if (-not $cur -or (AcctBlocked)[$cur.key]) { return }   # the login in place is known to refuse: a note would only be refused again
+  foreach ($s in $stopped) {
+    $script:LimitDone[$s.sid] = $s.limitAt
+    # already told to resume on this very login after its last reset and refused again: wait for the next swap / reset
+    $ln = $script:LimitNoteAcct[$s.sid]; if ($ln -and $ln.key -eq $cur.key -and $ln.at -ge [long]$s.limitResets) { continue }
+    $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
+    $hist = @($script:LimitSent[$s.sid] | Where-Object { $_ -and ($now - $_) -lt 3600 }); if ($hist.Count -ge 3) { continue }
+    $script:LimitSent[$s.sid] = $hist + $now
+    CloseNote $s.sid "[控制台自動訊息,不是 user 輸入] 本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。"
+    $sent++
+  }
+  if ($sent) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note -> $((($stopped | ForEach-Object { $_.task }) -join ',')) (on $label)`r`n") } catch {}; Flash "已通知 $sent 個因上限停下的視窗接續(帳號 $label)。" }
+}
+function AcctBetter($a, $b) {   # known-with-room first, then least 5h use, then least 7d use
+  if (-not $b) { return $true }
+  if ($a.known -ne $b.known) { return [bool]$a.known }
+  return ($a.e5 -lt $b.e5 -or ($a.e5 -eq $b.e5 -and $a.e7 -lt $b.e7))
+}
+function AcctPick($actKey, $thr, $exclude = @(), $last = @()) {
+  $bestLast = $null; $blocked = AcctBlocked
+  # best saved account to move to: both windows well under the threshold, least 5h use first.
+  # an account with a usage record that shows room beats one with no record (no record = unknown, it may be full:
+  # a never-seen account was picked over one at 5h 64% / 7d 39% and turned out to be at 7d 100%); unknown ones are tried last
+  $now = [DateTimeOffset]::Now.ToUnixTimeSeconds(); $snaps = @{}; $best = $null; $soon = 0
+  try { foreach ($fp in [IO.Directory]::GetFiles("$LIVE\accounts", 'claude-*.json')) { try { $sj = [IO.File]::ReadAllText($fp, $U8) | ConvertFrom-Json; $snaps["$($sj.key)"] = $sj } catch {} } } catch {}
+  $slots = AcctSlots
+  foreach ($k in $slots.Keys) {
+    if ($k -eq $actKey) { continue }
+    if ($exclude -contains $k -or $exclude -contains "$($slots[$k])") { continue }
+    if ($blocked[$k]) { if (-not $soon -or $blocked[$k] -lt $soon) { $soon = $blocked[$k] }; continue }   # refused by the server until then
+    $e5 = 0.0; $e7 = 0.0; $sn = $snaps[$k]; $known = [bool]($sn -and ($null -ne $sn.w5 -or $null -ne $sn.w7))
+    if ($sn) { if ($null -ne $sn.w5 -and -not ($sn.r5 -and [long]$sn.r5 -le $now)) { $e5 = [double]$sn.w5 }; if ($null -ne $sn.w7 -and -not ($sn.r7 -and [long]$sn.r7 -le $now)) { $e7 = [double]$sn.w7 } }
+    # threshold 100 = switch only when the server refuses; then any account under 100 qualifies
+    $gate = $(if ($thr -ge 100) { 100 } else { $thr - 5 })
+    if ($e5 -ge $gate -or $e7 -ge $gate) { $back = 0; if ($e7 -ge $gate) { $back = [long]$sn.r7 } elseif ($sn.r5) { $back = [long]$sn.r5 }; if ($back -and (-not $soon -or $back -lt $soon)) { $soon = $back }; continue }
+    $cand = @{ key = $k; label = $slots[$k]; e5 = $e5; e7 = $e7; known = $known }
+    if ($last -contains $k -or $last -contains "$($slots[$k])") { if (AcctBetter $cand $bestLast) { $bestLast = $cand }; continue }
+    if (AcctBetter $cand $best) { $best = $cand }
+  }
+  return @{ best = $(if ($best) { $best } else { $bestLast }); primary = $best; soon = $soon }
+}
+function AutoAcct($m) {
+  $cfg = AcctAutoCfg; if (-not $cfg.enabled) { return }
+  $now = [DateTimeOffset]::Now.ToUnixTimeSeconds(); if ($script:AcctAutoAt -and ($now - $script:AcctAutoAt) -lt 600) { return }   # 10 min between automatic switches
+  $p5 = 0.0; $p7 = 0.0; if ("$($m.rl5)" -ne '') { $p5 = [double]$m.rl5 }; if ("$($m.rl7)" -ne '') { $p7 = [double]$m.rl7 }
+  $act = ActiveAcct; if (-not $act) { return }
+  # a protected account is used only for what the user named; when the shared login sits on one, move back to a regular account as soon as one has room
+  $onProt = ((AcctProtected) -contains $act.key -or (AcctProtected) -contains "$($act.label)")
+  if ($onProt -or $cfg.last -contains $act.key -or $cfg.last -contains "$($act.label)") {
+    # on a last-resort account: go back as soon as a regular account has room again (its own figures are not reliable enough to wait for)
+    $back = AcctPick $act.key $cfg.threshold $cfg.exclude $cfg.last
+    if ($back.primary) { $script:AcctAutoAt = $now; DoAcctSwitch $back.primary.key $back.primary.label 'auto(back from last-resort)'; Toast '已自動切換帳號' "$($act.label) → $($back.primary.label)(已有額度)"; return }
+  }
+  if ($p5 -lt $cfg.threshold -and $p7 -lt $cfg.threshold) { return }
+  $pick = AcctPick $act.key $cfg.threshold $cfg.exclude $cfg.last
+  if (-not $pick.best) {
+    if (-not $script:AcctNoneAt -or ($now - $script:AcctNoneAt) -gt 1800) {
+      $script:AcctNoneAt = $now; $when = ''; if ($pick.soon) { try { $when = ",最早恢復 " + [DateTimeOffset]::FromUnixTimeSeconds($pick.soon).ToLocalTime().ToString('MM-dd HH:mm') } catch {} }
+      Flash "$($act.label) 用量到 $([int][math]::Max($p5, $p7))%,但其他帳號也都接近上限,沒有切換$when。" $true; Toast '帳號用量' "所有帳號都接近上限,沒有切換$when"
+    }
+    return
+  }
+  $script:AcctAutoAt = $now
+  DoAcctSwitch $pick.best.key $pick.best.label "auto(5h $([int]$p5)% 7d $([int]$p7)%)"
+  Toast '已自動切換帳號' "$($act.label)(5h $([int]$p5)% / 7d $([int]$p7)%)→ $($pick.best.label)"
+}
+function DoAcctSwitch($key, $label, $why = 'manual') {
+  $out = ''; $code = 1
+  try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console $why -> $label`r`n") } catch {}
+  try { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-usage.ps1" -Json) } catch {}   # save the outgoing account's latest figures first
+  try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Switch $key | Out-String).Trim(); $code = $LASTEXITCODE } catch { $out = "$($_.Exception.Message)" }
+  $script:AcctSig = ''; $script:AcctSlotsAt = 0; $script:UsageSnapAt = 0; $script:RenderedSig = ''
+  $script:AcctSwitchOk = ($code -eq 0); if ($code -eq 0) { $script:AcctSwitchedAt = [DateTimeOffset]::Now.ToUnixTimeSeconds() }
+  if ($code -eq 0) { Flash "已切換到 $label。開著的視窗在下一次送出訊息時改用新帳號;用量數字要等有視窗跑過一次才會更新。" } else { Flash "切換到 $label 沒有完成:$out" $true }
+}
+# . Step 1 opens a separate terminal with its own scratch login folder
+# (butler-account.ps1 -Login), step 2 picks the finished login up as a slot (-Import). The current login and open windows are not touched.
+function AcctAddLogin($protect = $false) {   # the type is chosen per login, before it opens (-Login -Protect marks that folder)
+  $name = "add-$((Get-Date).ToString('MMdd-HHmmss'))"; $out = ''
+  $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PM\core\tools\butler-account.ps1", '-Login', $name); if ($protect) { $a += '-Protect' }
+  try { $out = (& powershell.exe @a | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+  $kind = $(if ($protect) { '🔒 特殊帳號' } else { '一般帳號' })
+  if ($out -like 'error*') { Flash "登入視窗沒有開成:$out" $true } else { Flash "已開登入視窗($kind):在裡面登入,看到對話畫面後輸入 /exit,再回來按「登入完成,匯入」。" }
+}
+function AcctAddImport {
+  $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Import | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+  $script:AcctSlotsAt = 0; $script:RenderedSig = ''
+  $names = @([regex]::Matches($out, 'imported: (\S+)') | ForEach-Object { $_.Groups[1].Value })
+  $prot = @([regex]::Matches($out, 'protected: (\S+)') | ForEach-Object { $_.Groups[1].Value }); $pt = ''; if ($prot.Count) { $pt = " 已設為特殊帳號:$($prot -join '、')。" }
+  # butler-account.ps1 now deletes the scratch login folder it dealt with; "kept <dir>: ...still open" = the login terminal is open
+  $tail = ''; if ($out -match 'kept \S+: its login terminal is still open') { $tail = ' 登入用的終端機還開著,暫存登入資料夾先保留;關掉它後下次匯入會自動清掉。' } elseif ($out -match 'cleaned ') { $tail = ' 暫存的登入資料夾已刪除。' }
+  if ($names.Count) { Flash "已新增帳號:$($names -join '、')。底部會多出它的用量格,點一下即可切換。$pt$tail" }
+  elseif ($out -match 'not logged in yet') { Flash '還沒有偵測到完成的登入:請先在登入視窗完成登入並 /exit,再按一次匯入。' $true }
+  elseif ($out -match 'already newer') { Flash "沒有新的帳號:登入的是已經存在的帳號(存檔已是最新)。$pt$tail" $true }
+  else { Flash "沒有匯入任何帳號:$out" $true }
+}
+function AcctAddPopup {
+  $pp = Popup '新增 Claude 帳號' 520; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB '新增一個可以切換的帳號。目前的登入與開著的視窗都不受影響。' 13 $C.fg))
+  # pick the type, then open the login window
+  [void]$root.Children.Add((M (TB '1. 選類型後按「開登入視窗」' 12.5 $C.dim) 0 10 0 0))
+  $st = @{ prot = $false; n = $null; s = $null }
+  $paint = { $st.n.Child.Text = $(if ($st.prot) { '○ 一般帳號' } else { '● 一般帳號' }); $st.s.Child.Text = $(if ($st.prot) { '● 🔒 特殊帳號' } else { '○ 🔒 特殊帳號' }) }.GetNewClosure()
+  $st.n = Btn '● 一般帳號' { $st.prot = $false; & $paint }.GetNewClosure() $false 12.5
+  $st.s = Btn '○ 🔒 特殊帳號' { $st.prot = $true; & $paint }.GetNewClosure() $false 12.5
+  $st.s.ToolTip = "名單在 coordination\live\accounts\protected.cfg。`n只讓單一任務窗用它:butler-account.ps1 -SpecialLogin <名> 登入一次,再由你自己 butler-launch.ps1 -Account <名> 開窗。"
+  $kinds = HStack; $kinds.Margin = [Windows.Thickness]::new(10, 6, 0, 0); [void]$kinds.Children.Add($st.n); [void]$kinds.Children.Add($st.s); [void]$root.Children.Add($kinds)
+  [void]$root.Children.Add((M (TB '   登入窗標題會標 [SPECIAL];只有這次登入的帳號會設為特殊帳號。' 12 $C.dim) 0 4 0 0))
+  [void]$root.Children.Add((M (TB '2. 在新終端機登入 → 看到對話畫面輸入 /exit → 按「登入完成,匯入」(暫存登入資料自動刪除)' 12.5 $C.dim) 0 8 0 0))
+  [void]$root.Children.Add((M (TB '🔒 特殊帳號:自動切換不會選,手動切換要再確認;只有你對某窗明說才會用。' 12 $C.warn) 0 10 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '開登入視窗' { AcctAddLogin $st.prot }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '登入完成,匯入' { AcctAddImport; $p.Close() }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function AcctSwitchPopup($key, $label, $curLabel, $usage) {
+  $pp = Popup '切換 Claude 帳號' 520; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB "目前使用中:$curLabel" 13 $C.dim))
+  [void]$root.Children.Add((M (TB "要換成:$label" 15 $C.fg $true) 0 4 0 0))
+  [void]$root.Children.Add((M (TB "$label 的用量:$usage" 12.5 $C.dim) 0 6 0 0))
+  [void]$root.Children.Add((M (TB "所有開著的 Claude 視窗($($MgrName)與各工作窗)會一起改用這個帳號,不用關窗。切換前會先存回目前帳號的登入並備份。" 12.5 $C.dim) 0 8 0 0))
+  if ((AcctProtected) -contains $label -or (AcctProtected) -contains $key) { [void]$root.Children.Add((M (TB '🔒 這是特殊帳號:自動切換不會選它;按下切換後還會跳一個 Windows 確認框,要你親手按「是」才會換。' 12.5 $C.warn $true) 0 8 0 0)) }
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  # remove entry lives here; the active account has no popup, and butler-account.ps1 refuses it anyway
+  $rm = Btn '移除這個帳號…' { $p.Close(); DoAcctRemove $key $label }.GetNewClosure() $false 12; $rm.Child.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString('#ff8a8a'); $rm.Margin = [Windows.Thickness]::new(0, 0, 24, 0); $rm.ToolTip = '刪掉這台電腦存的這個帳號登入;按下後會再跳 Windows 確認框,要你親手按「是」'
+  [void]$row.Children.Add($rm)
+  [void]$row.Children.Add((Btn '取消' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn "切換到 $label" { $p.Close(); DoAcctSwitch $key $label }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+# butler-account.ps1 -Remove shows its own Windows confirm box (a person must click Yes) and refuses the active login
+function DoAcctRemove($key, $label) {
+  $out = ''; $code = 1
+  try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Remove $key | Out-String).Trim(); $code = $LASTEXITCODE } catch { $out = "$($_.Exception.Message)" }
+  $script:AcctSig = ''; $script:AcctSlotsAt = 0; $script:UsageSnapAt = 0; $script:RenderedSig = ''
+  if ($code -eq 0) { Flash "已移除帳號 $label(存檔與自動切換 / 特殊 / 被拒名單都已清掉)。Anthropic 那邊的登入仍有效,要完全登出請到 claude.ai 帳號設定。" }
+  elseif ($code -eq 3) { Flash "沒有移除 $label:確認框沒有按「是」。" }
+  elseif ($code -eq 4) { Flash "沒有移除 $label:它是目前使用中的帳號,請先切到別的帳號。" $true }
+  else { Flash "移除 $label 沒有完成:$out" $true }
+}
+# per-window share of what all windows used in the last hour (from the growth of each
+# window's cost estimate), and how long the active account takes to reach the switch threshold at the recent rate. In memory only.
+function TrackUsage($m) {
+  $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+  if (-not $script:CostHist) { $script:CostHist = @{}; $script:Share = @{}; $script:RlHist = New-Object System.Collections.ArrayList; $script:TrackAt = 0 }
+  if (($now - $script:TrackAt) -lt 60) { return }; $script:TrackAt = $now
+  $delta = @{}; $total = 0.0; $span = 0
+  foreach ($s in $m.sessions) {
+    if ($s.state -in 'dead', 'closed') { continue }
+    $h = $script:CostHist[$s.sid]; if (-not $h) { $h = New-Object System.Collections.ArrayList; $script:CostHist[$s.sid] = $h }
+    [void]$h.Add(@($now, [double]$s.cost)); while ($h.Count -gt 1 -and ($now - $h[0][0]) -gt 3600) { $h.RemoveAt(0) }
+    $d = [math]::Max(0.0, $h[$h.Count - 1][1] - $h[0][1]); $delta[$s.sid] = $d; $total += $d; if (($now - $h[0][0]) -gt $span) { $span = $now - $h[0][0] }
+  }
+  $sh = @{}; if ($span -ge 300 -and $total -gt 0.01) { foreach ($k in $delta.Keys) { $sh[$k] = [int][math]::Round(100 * $delta[$k] / $total) } }
+  $script:Share = $sh
+  $act = ActiveAcct; if ($act -and "$($m.rl5)" -ne '') {
+    $p = [double]$m.rl5; $h = $script:RlHist
+    if ($h.Count -and ($h[$h.Count - 1][2] -ne $act.key -or $p -lt ($h[$h.Count - 1][1] - 1))) { $h.Clear() }   # other account, or the window reset
+    [void]$h.Add(@($now, $p, $act.key)); while ($h.Count -gt 1 -and ($now - $h[0][0]) -gt 1800) { $h.RemoveAt(0) }
+  }
+}
+# windows started with butler-launch -Account <name> (protected account, own config dir). task -> account name.
+function SpecialWins {
+  try {
+    $p = "$LIVE\accounts\special-windows.cfg"; if (-not [IO.File]::Exists($p)) { $script:SpWins = @{}; return $script:SpWins }
+    $t = [IO.File]::GetLastWriteTimeUtc($p).Ticks; if ($script:SpWinsAt -eq $t -and $script:SpWins) { return $script:SpWins }
+    $h = @{}; foreach ($l in [IO.File]::ReadAllLines($p, $U8)) { $i = $l.IndexOf('='); if ($i -gt 0) { $h[$l.Substring(0, $i).Trim()] = $l.Substring($i + 1).Trim() } }
+    $script:SpWins = $h; $script:SpWinsAt = $t
+  } catch { if (-not $script:SpWins) { $script:SpWins = @{} } }
+  return $script:SpWins
+}
+function SpecialTag($task) { $a = (SpecialWins)["$task"]; if ($a) { return "🔒特殊帳號 · " }; return '' }   # user show as 特殊帳號
+function ShareText($sid) { if ($script:Share -and $script:Share.ContainsKey($sid)) { return "近1小時用量佔 $($script:Share[$sid])%" }; return '用量佔比 —' }
+function EtaText($thr, $r5) {
+  $h = $script:RlHist; if (-not $h -or $h.Count -lt 2) { return '' }
+  $a = $h[0]; $b = $h[$h.Count - 1]; $dt = $b[0] - $a[0]; $dp = $b[1] - $a[1]; if ($dt -lt 300 -or $dp -le 0 -or $b[1] -ge $thr) { return '' }
+  $sec = ($thr - $b[1]) / ($dp / $dt); if ($r5 -and ($b[0] + $sec) -ge [long]$r5) { return '' }   # resets before it gets there
+  if ($sec -lt 5400) { return "約 $([int][math]::Max(1, [math]::Round($sec / 60))) 分後到 $thr%" }; return "約 $([math]::Round($sec / 3600, 1)) 小時後到 $thr%"
+}
+# (a spend-capped account was still shown wrong). One place decides what an account's figures mean, used by the active cell, the other
+# cells and the switch popup. spend = an account on a spend cap: the server gives it no 5h / 7d figures, so the saved 0% / 1%
+# are meaningless; it is recognised by a snapshot without a 5h reset time, or by a refusal more than 5 h away that is not the weekly one.
+function AcctState($k, $sn, $blockedMap, $nowB) {
+  $st = @{ tag = ''; w5 = $null; r5 = $null; w7 = $null; r7 = $null; spend = $false; note = ''; until = '' }
+  if ($sn) { $st.w5 = $sn.w5; $st.r5 = $sn.r5; $st.w7 = $sn.w7; $st.r7 = $sn.r7; if (-not ([long]$sn.r5) -and -not ([double]$sn.w5)) { $st.spend = $true } }
+  $bu = $blockedMap[$k]
+  if ($bu) {
+    $bd = [DateTimeOffset]::FromUnixTimeSeconds([long]$bu).ToLocalTime(); $st.until = $(if ($bd.Date -eq [DateTime]::Today) { $bd.ToString('HH:mm') } else { $bd.ToString('MM-dd HH:mm') })
+    $st.tag = "⛔已滿至 $($st.until)"; $st.note = "這個帳號被拒(已達上限),$($st.until) 恢復;這之前不會自動選,手動切過去也會被拒。"
+    if ($sn -and [double]$sn.w7 -ge 90 -and -not $st.spend) { }
+    elseif (($bu - $nowB) -le 18000 -and -not $st.spend) { $st.w5 = 100; $st.r5 = $bu }
+    else { $st.spend = $true }
+  }
+  if ($st.spend) { $st.w5 = $null; $st.r5 = $null; $st.w7 = $null; $st.r7 = $null; $st.note = ("花費上限類的帳號沒有 5 小時 / 7 天用量數字,只有被拒時才知道已滿。" + $(if ($bu) { "`n$($st.note)" } else { '' })) }
+  return $st
+}
+# a refused account is a red badge "label 已滿 · HH:mm 恢復" on a red ground,
+# without the percentages (they stay in the tooltip); it is also shorter, which keeps the Codex cell on screen.
+function BlockedCell($label, $until, $tip, $click = $null, $current = $false) {
+  $h = HStack
+  $n = TB $(if ($current) { "使用中 $label" } else { $label }) 12.5 '#ffffff' $true $false; $n.VerticalAlignment = 'Center'; [void]$h.Children.Add($n)
+  $f = TB '已滿' 12.5 '#ff8a8a' $true $false; $f.VerticalAlignment = 'Center'; $f.Margin = [Windows.Thickness]::new(6, 0, 0, 0); [void]$h.Children.Add($f)
+  $u = TB "· $until 恢復" 12 '#f3c2c2' $false $false; $u.VerticalAlignment = 'Center'; $u.Margin = [Windows.Thickness]::new(6, 0, 0, 0); [void]$h.Children.Add($u)
+  $box = SbSeg $h $tip $click; $box.Background = (Br '#5a1c22'); $box.BorderBrush = (Br $C.crit); $box.BorderThickness = [Windows.Thickness]::new(1); $box.Margin = [Windows.Thickness]::new(2, 3, 2, 3)
+  if ($click) { $box.Add_MouseLeave({ param($s, $e) $s.Background = (Br '#5a1c22') }) }   # SbSeg's hover reset would leave it transparent
+  return $box
+}
+function QuotaCell($name, $current, $p5, $r5, $p7, $r7, $asOf, $extra = '', $click = $null) {
+  $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+  $a = QuotaPart '5h' $p5 $r5 $now; $b7 = QuotaPart '7d' $p7 $r7 $now
+  # a status-bar segment; the current login is bright and gets the little bars, other accounts are dim text
+  $h = HStack; $nc = $(if ($current) { $C.fg } else { $C.dim })
+  $n = TB $(if ($current -and $name -notmatch '使用中') { "$name*" } else { $name }) 12 $nc $false $false; $n.VerticalAlignment = 'Center'; $n.Margin = [Windows.Thickness]::new(0, 0, 8, 0); [void]$h.Children.Add($n)
+  $i = 0
+  foreach ($part in @(@($a, $p5, $r5), @($b7, $p7, $r7))) {
+    $q = $part[0]; $pc = $(if ($current -or $q[1] -ne $C.fg) { $q[1] } else { $C.dim })   # other accounts: dim unless near the limit
+    $t = TB $q[0] 12 $pc $false $false; $t.VerticalAlignment = 'Center'; if ($i) { $t.Margin = [Windows.Thickness]::new(10, 0, 0, 0) }; [void]$h.Children.Add($t)
+    if ($current -and $null -ne $part[1] -and "$($part[1])" -ne '' -and -not ($part[2] -and [long]$part[2] -le $now)) { [void]$h.Children.Add((MiniBar $part[1] $(if ($q[1] -eq $C.fg) { $C.info } else { $q[1] }))) }
+    $i++
+  }
+  $box = SbSeg $h '' $click
+  $at = '—'; if ($asOf) { try { $d = [DateTimeOffset]::FromUnixTimeSeconds([long]$asOf).ToLocalTime(); $at = $(if ($d.Date -eq [DateTime]::Today) { $d.ToString('HH:mm') } else { $d.ToString('MM-dd HH:mm') }) } catch {} }
+  $box.ToolTip = "$name$(if ($current) { '(目前登入)' } else { '(未登入,最後紀錄)' })`n$($a[2])`n$($b7[2])`n資料時間 $at$(if ($extra) { "`n$extra" })"
+  return $box
+}
+function QuotaCells($model) {
+  # account snapshots are written by core\tools\butler-usage.ps1 (run hidden every 5 min by UsageSnap); the newest snapshot per provider is the
+  # current login and gets the live figures from the model. No snapshot yet => one cell per provider from the model alone.
+  $cells = @(); $snaps = @()
+  try { $dir = "$LIVE\accounts"; if ([IO.Directory]::Exists($dir)) { foreach ($fp in [IO.Directory]::GetFiles($dir, '*.json')) { try { $snaps += ([IO.File]::ReadAllText($fp, $U8) | ConvertFrom-Json) } catch {} } } } catch {}
+  foreach ($prov in 'claude', 'codex') {
+    $mine = @($snaps | Where-Object { $_.provider -eq $prov } | Sort-Object { [long]$_.asOf } -Descending)
+    $title = $(if ($prov -eq 'claude') { 'Claude' } else { 'Codex' })
+    $fig = $null
+    if ($prov -eq 'claude') { if ($model.rl5 -or $model.rl7) { $fig = @{ p5 = $model.rl5; p7 = $model.rl7; r5 = $null; r7 = $null; at = [DateTimeOffset]::Now.ToUnixTimeSeconds(); extra = "重置 5h $($model.rl5Reset) · 7d $($model.rl7Reset)" } } }
+    elseif ($model.codex) { $cx = $model.codex; $fig = @{ p5 = $cx.p5; p7 = $cx.p7; r5 = $cx.r5; r7 = $cx.r7; at = $cx.at; extra = '只在使用 Codex 時更新' } }
+    $act = $null; $slots = @{}; if ($prov -eq 'claude') { $act = ActiveAcct; $slots = AcctSlots }
+    if ($act) {
+      # one cell per known account (usage snapshot or saved login): the active one first, the rest by name; a saved one is click-to-switch
+      $known = @{}; foreach ($sn in $mine) { if (-not $known.ContainsKey("$($sn.key)")) { $known["$($sn.key)"] = "$($sn.label)" } }
+      foreach ($k in $slots.Keys) { if (-not $known.ContainsKey($k)) { $known[$k] = $slots[$k] } }
+      if (-not $known.ContainsKey($act.key)) { $known[$act.key] = $act.label }
+      $order = @($act.key) + @($known.Keys | Where-Object { $_ -ne $act.key } | Sort-Object { $known[$_] })
+      $blockedMap = AcctBlocked; $nowB = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+      $hinted = $false
+      foreach ($k in $order) {
+        $sn = $mine | Where-Object { "$($_.key)" -eq $k } | Select-Object -First 1; $lab = $known[$k]
+        if ((AcctProtected) -contains $k -or (AcctProtected) -contains "$lab") { $lab = '🔒特殊帳號' }   # label protected accounts 特殊帳號
+        $nm = "$title 使用中 $lab"   # it was not clear which account is the active one
+        if ($k -ne $act.key -and -not $hinted -and $slots.Count -gt 1) {
+          $hinted = $true
+          # when every other saved account is refused, say so in red instead of the plain "可切換" hint
+          $protL = AcctProtected   # a protected account is not "free"
+          $soonest = 0; $free = 0; foreach ($sk in $slots.Keys) { if ($sk -eq $act.key -or $protL -contains $sk -or $protL -contains "$($slots[$sk])") { continue }; $sb = $blockedMap[$sk]; if ($sb) { if (-not $soonest -or $sb -lt $soonest) { $soonest = $sb } } else { $free++ } }
+          if (-not $free -and $soonest) {
+            $sd = [DateTimeOffset]::FromUnixTimeSeconds([long]$soonest).ToLocalTime(); $st = $(if ($sd.Date -eq [DateTime]::Today) { $sd.ToString('HH:mm') } else { $sd.ToString('MM-dd HH:mm') })
+            $cells += (SbSeg (TB "⚠ 沒有帳號可換 · 最早 $st" 12.5 '#ff8a8a' $true $false) "其他帳號都已滿。目前帳號用完時視窗會停下,$st 第一個帳號恢復後控制台會自動換過去並叫視窗接續。")
+          }   # the plain 「可切換 ›」 hint cell was removed; each account cell has its own tooltip
+        }
+        $ast = AcctState $k $sn $blockedMap $nowB
+        if ($k -eq $act.key) {
+          if ($ast.tag) { $cells += (BlockedCell $lab $ast.until "$($ast.note)" $null $true) }
+          elseif ($ast.spend) {   # live figures for this login would come from other accounts' windows, so trust the state instead
+            $nmA = $(if ($ast.tag) { "$nm $($ast.tag)" } else { "$nm(花費上限帳號)" })
+            $cells += (QuotaCell $nmA $true $ast.w5 $ast.r5 $ast.w7 $ast.r7 $(if ($sn) { $sn.asOf }) $ast.note)
+          }
+          elseif ($fig) { $r5 = $fig.r5; if (-not $r5 -and $sn) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7 -and $sn) { $r7 = $sn.r7 }
+            $eta = ''; try { $eta = EtaText (AcctAutoCfg).threshold $r5 } catch {}
+            $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $fig.extra)
+            if ($eta) { $cells += (SbSeg (TB $eta 12 $C.warn $false $false) '依最近 30 分鐘的 5 小時用量增加速度直線推估;工作量變動時會跳動,只供參考。') } }
+          elseif ($sn) { $cells += (QuotaCell $nm $true $sn.w5 $sn.r5 $sn.w7 $sn.r7 $sn.asOf '剛切換或沒有視窗在跑:顯示的是上次紀錄') }
+          else { $cells += (QuotaCell $nm $true $null $null $null $null $null '還沒有用量紀錄') }
+          continue
+        }
+        $nm = $lab   # other accounts: short name, the provider is clear from the active cell before them
+        $click = $null; $extra = '沒有存這個帳號的登入,不能從這裡切換'
+        if ($slots.ContainsKey($k)) {
+          $extra = '點一下切換到這個帳號'; $curLabel = $act.label; $nowE = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+          $usage = $(if ($ast.tag) { "已滿(被拒),$($ast.until) 恢復。現在切過去,視窗一送出就會被拒。" } elseif ($ast.spend) { '花費上限帳號,沒有用量數字;只有被拒時才知道已滿。' } elseif ($sn) { "$((QuotaPart '5h' $ast.w5 $ast.r5 $nowE)[0]) · $((QuotaPart '7d' $ast.w7 $ast.r7 $nowE)[0])" } else { '還沒有紀錄' })
+          $click = { AcctSwitchPopup $k $lab $curLabel $usage }.GetNewClosure()
+        }
+        # an account the server refused shows that fact; its saved figures can be wrong (an account was saved as 5h 0% when it left at 100%)
+        if ($ast.tag) { $nm = "$lab $($ast.tag)" } elseif ($ast.spend) { $nm = "$lab(花費上限)" }
+        if ($ast.note) { $extra = "$($ast.note)`n$extra" }
+        if ($ast.tag) { $tip = "$extra"; if ($sn -and -not $ast.spend) { $tip += "`n最後紀錄:$((QuotaPart '5h' $ast.w5 $ast.r5 $nowB)[0]) · $((QuotaPart '7d' $ast.w7 $ast.r7 $nowB)[0])" }; $cells += (BlockedCell $lab $ast.until $tip $click) }
+        elseif ($sn) { $cells += (QuotaCell $nm $false $ast.w5 $ast.r5 $ast.w7 $ast.r7 $(if ($sn) { $sn.asOf }) $extra $click) } else { $cells += (QuotaCell $nm $false $null $null $null $null $null "還沒有用量紀錄(用過一次才會有)`n$extra" $click) }
+      }
+      continue
+    }
+    if ($mine.Count -eq 0) {
+      if ($fig) { $cells += (QuotaCell $title $true $fig.p5 $fig.r5 $fig.p7 $fig.r7 $fig.at $fig.extra) } else { $cells += (QuotaCell $title $true $null $null $null $null $null '沒有額度資料') }
+      continue
+    }
+    $first = $true
+    foreach ($sn in $mine) {
+      $nm = "$title $($sn.label)"
+      if ($first -and $fig) { $r5 = $fig.r5; if (-not $r5) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7) { $r7 = $sn.r7 }; $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $fig.extra) }
+      else { $cells += (QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $sn.asOf) }
+      $first = $false
+    }
+  }
+  return $cells
+}
+function Render {
+  $model = $script:Model; if (-not $model) { return }
+  if ($script:flash -and ((Get-Date) - $script:flashAt).TotalSeconds -gt 40) { $script:flash = ''; $Msg.Text = '' }
+  UpdateStageLabels
+  if ($mini.IsVisible) { RenderMini; return }
+  $offset = $RailScroll.VerticalOffset; if ($script:RenderedTab) { $script:TabScroll[$script:RenderedTab] = $offset }   # per-tab scroll memory
+  foreach ($key in @($script:Expanders.Keys)) { $script:Expanded[$key] = $script:Expanders[$key].IsExpanded }
+  $script:Expanders = @{}; $script:Cards = @()
+  $ClockT.Text = "$($model.sessions.Count) 個視窗 · 更新 $((Get-Date).ToString('HH:mm:ss'))"
+  $Foot.Text = ''
+  # row 1 = compact counters (zero-valued exception counters are hidden), row 2 = one quota cell per account + non-zero backlog pills.
+  # layout A: bottom status bar = usage per account, then manager backlog (non-zero only; click = dock the manager window)
+  $Pills.Children.Clear()
+  # order = manager backlog, auto-switch toggle, then one cell per account (the tail is what gets clipped in a narrow window)
+  $usageSegs = @()
+  if ((AcctSlots).Count -gt 1) {
+    $ac = AcctAutoCfg
+    $usageSegs += (SbSeg (TB $(if ($ac.enabled) { $(if ($ac.threshold -ge 100) { '自動切換 開 · 用到滿' } else { "自動切換 開 · $($ac.threshold)%" }) } else { '自動切換 關' }) 12 $(if ($ac.enabled) { $C.ok } else { $C.dim }) $false $false) $(if ($ac.threshold -ge 100) { '目前登入的帳號用到被拒(100%)才換,換過去後自動叫停下的視窗接續。點一下開或關。' } else { "目前登入的帳號 5 小時或 7 天用量到 $($ac.threshold)% 時,自動換到還有額度的帳號。點一下開或關。" }) { ToggleAcctAuto })
+  }
+  $usageSegs += (SbSeg (TB '+ 帳號' 12 $C.dim $false $false) '新增一個可以切換的 Claude 帳號(另開視窗登入,不影響目前的登入)。' { AcctAddPopup })
+  $usageSegs += @(QuotaCells $model)
+  $toMgr = { if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $MgrName } else { FocusTask $MgrName }; UpdateStageLabels }
+  foreach ($p in @(@("待拍板 $($model.pendOpen)", $model.pendOpen, $false), @("可驗 $($model.valOpen)", $model.valOpen, $false), @("未收報告 $($model.inbox)", $model.inbox, $false), @("reply 未讀 $($model.unread.Count)", $model.unread.Count, $false), @("requests 未結 $($model.reqs)", $model.reqs, $false), @("對帳差異 $($model.regDiff)", $model.regDiff, $true))) {
+    if ($p[1]) { $pc = $C.warn; if ($p[2]) { $pc = $C.crit }; [void]$Pills.Children.Add((SbSeg (TB $p[0] 12 $pc $false $false) "$($MgrName)負責的待辦;點一下停靠$($MgrName)窗" $toMgr)) }
+  }
+  # accounts have their own row above it, and that row wraps instead of clipping
+  $Accts.Children.Clear(); $lbl = TB '帳號' 12.5 $C.fg $true $false; $lbl.VerticalAlignment = 'Center'; $lbl.Margin = [Windows.Thickness]::new(8, 0, 4, 0); [void]$Accts.Children.Add($lbl)
+  foreach ($seg in $usageSegs) { [void]$Accts.Children.Add($seg) }
+  OccupyRow $model
+  $Left.Children.Clear()
+  [void]$Left.Children.Add((ManagerRow $model.mgr))
+  # A2: 立刻處理 band (red events across the board), only when there is something
+  if ($model.redItems.Count) {
+    $rb = Box '#2a1d1d' $C.crit 6 '14,8'; $rb.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $rb.Margin = [Windows.Thickness]::new(0, 0, 0, 10)
+    $rv = VStack; [void]$rv.Children.Add((TB "!  立刻處理 $($model.redItems.Count) 件" 14 $C.crit $true $false))
+    $rt = TB (($model.redItems | ForEach-Object { $_.text }) -join ' · ') 13 $C.fg; $rt.MaxHeight = 44; $rt.ClipToBounds = $true; $rt.Margin = [Windows.Thickness]::new(0, 2, 0, 0); [void]$rv.Children.Add($rt)
+    $rb.Child = $rv; [void]$Left.Children.Add($rb)
+  }
+  $waiting = @($model.wait | Where-Object { $_.task -ne $MgrName })   # the manager has its own row; order already red-first then longest-waiting (data layer)
+  $running = @($model.active | Where-Object { $_.state -notin 'waiting','idle' -and $_.task -ne $MgrName } | Sort-Object task)
+  $gone = @($model.gone | Sort-Object updated -Descending)
+  $goneReal = @($gone | Where-Object { -not $_.superseded }); $goneOld = @($gone | Where-Object { $_.superseded })   # old sids of windows alive under a new sid are not 註銷 candidates
+  # review: no paging — every window stays visible (typical count <= 10); the rail scrolls instead.
+  # 固定頁籤: one tab bar; only the selected group's cards are built (element budget) ----
+  $drawn = @{}; foreach ($s in $waiting) { $drawn[$s.sid] = $true }
+  # ⏳ 等時間 / 等外部 / 🔁 等 MCP rows: a live window that is neither 等你 nor running gets a full SessionCard (bug: slim rows
+  # could not be docked / closed); everything else (quota reset, schedule file, queued task already shown elsewhere) is a slim row
+  $extRows = @()
+  foreach ($tm in $model.timers) {
+    $sw2 = $null; if ($tm.sid) { $sw2 = $model.sessions | Where-Object { $_.sid -eq $tm.sid -and $_.state -notin 'closed', 'dead' } | Select-Object -First 1 }
+    $dup = ''; if ($sw2 -and $drawn.ContainsKey($sw2.sid)) { $dup = ' · 它在等你,見「等你」籤' } elseif ($sw2 -and $sw2.state -notin 'waiting', 'idle') { $dup = ' · 它還在執行,見「執行中」籤' }
+    if ($sw2 -and -not $dup) { $extRows += @{ card = $sw2; tm = $tm; dup = '' }; $drawn[$sw2.sid] = $true } else { $extRows += @{ card = $null; tm = $tm; dup = $dup } }
+  }
+  foreach ($s in $running) { $drawn[$s.sid] = $true }
+  # orphan guard: any live window no group claimed (a future classification gap) is listed under 執行中, never vanishes
+  $orphans = @($model.active | Where-Object { $_.task -ne $MgrName -and -not $drawn.ContainsKey($_.sid) })
+  $runAll = @($running) + @($orphans)
+  $counts = @{ wait = $waiting.Count; ext = $extRows.Count; run = $runAll.Count; gone = $goneReal.Count; detail = 0 }
+  $redIn = @{ wait = [bool]@($waiting | Where-Object { $_.level -eq 'red' }).Count; ext = $false; run = [bool]@($runAll | Where-Object { $_.level -eq 'red' }).Count; gone = [bool]@($goneReal | Where-Object { $_.state -eq 'dead' }).Count; detail = $false }
+  # layout A: no tabs. One list, top to bottom: 等你 (full cards) / 執行中 (one-line rows) / 等時間 (rows) / 沒心跳 (folded) / 更多.
+  # Header counters are mutually exclusive groups (等你 / 執行中 / 等時間); the total is in the clock text. A counter with a target is clickable.
+  $tab = 'all'
+  $Kpis.Children.Clear()
+  $nextClick = { if (Get-Command Stage-Next -ErrorAction SilentlyContinue) { Stage-Next }; UpdateStageLabels }
+  [void]$Kpis.Children.Add((KpiC $model.wait.Count '等你' $(if ($model.wait.Count) { $C.warn } else { $C.dim }) $(if ($model.wait.Count) { $nextClick } else { $null }) "在等你的視窗(含$($MgrName));點一下停靠下一個"))
+  [void]$Kpis.Children.Add((KpiC $runAll.Count '執行中' $C.info $null '正在執行、不需要你的視窗'))
+  if ($extRows.Count) { [void]$Kpis.Children.Add((KpiC $extRows.Count '等時間' $C.info $null '等時間或等外部,不是等你')) }
+  foreach ($metric in @(@($model.perm, '等權限', @($model.wait | Where-Object { $_.waitType -eq 'perm' })), @($model.hi.Count, 'ctx 紅', @($model.hi)))) {
+    if (-not $metric[0]) { continue }
+    $tgt = ''; if ($metric[2].Count -and $metric[2][0].task) { $tgt = [string]$metric[2][0].task }
+    $jump = $null; if ($tgt) { $jump = { if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $tgt } else { FocusTask $tgt }; UpdateStageLabels }.GetNewClosure() }
+    [void]$Kpis.Children.Add((KpiC $metric[0] $metric[1] $C.crit $jump $(if ($tgt) { "點一下停靠 $tgt" } else { '' })))
+  }
+  $closeBusy = @{}; if ($model.close) { foreach ($ci in $model.close) { if ($ci.closing -or $ci.manual -or ($script:AutoClose -and ($ci.cdAt -or $ci.cancelled))) { $closeBusy[[string]$ci.task] = $true } } }   # a window in a close flow keeps the full card (countdown / cancel button live there)
+  if ($true) {
+    [void]$Left.Children.Add((Sec '等你' $waiting.Count $(if ($waiting.Count) { '紅級優先,等最久在前' } else { '' })))
+    foreach ($session in $waiting) { [void]$Left.Children.Add((SessionCard $session)) }
+    if (-not $waiting.Count) { [void]$Left.Children.Add((M (TB $(if ($model.wait.Count -gt $waiting.Count) { "只有$($MgrName)在等你(見上方)。" } else { '沒有窗在等你。' }) 12.5 $C.dim) 2 0 0 0)) }
+    [void]$Left.Children.Add((Sec '執行中' $runAll.Count))
+    foreach ($session in $runAll) { if ($closeBusy.ContainsKey([string]$session.task)) { [void]$Left.Children.Add((SessionCard $session)) } else { [void]$Left.Children.Add((SessionRow $session)) } }
+  }
+  if ($true) {
+    [void]$Left.Children.Add((Sec '等時間' $extRows.Count $(if ($extRows.Count) { '不是等你' } else { '' })))
+    foreach ($row in $extRows) {
+      $tm = $row.tm
+      if ($row.card) { if ($closeBusy.ContainsKey([string]$row.card.task)) { [void]$Left.Children.Add((SessionCard $row.card $tm)) } else { [void]$Left.Children.Add((SessionRow $row.card $tm)) }; continue }
+      $tb = Box '#1b2430' '#2f3d4a' 6 '12,8'; $tb.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $tb.Margin = [Windows.Thickness]::new(0, 0, 0, 6)
+      $g = New-Object Windows.Controls.DockPanel
+      $due = TB $tm.dueText 13 $C.info $true $false; $due.VerticalAlignment = 'Center'; [Windows.Controls.DockPanel]::SetDock($due, 'Right'); [void]$g.Children.Add($due)
+      $icon = switch ($tm.kind) { 'quota' { '⏱' } 'mcp' { '🔁' } 'schedule' { '📅' } default { '⏳' } }
+      $line = HStack
+      if ($tm.task) { $tt = TB "$icon $($tm.task)" 15 $C.fg $true $false; $tt.FontFamily = 'Consolas'; [void]$line.Children.Add($tt); [void]$line.Children.Add((M (TB "$($tm.text)$($row.dup)" 13 $C.fg $false $false) 10 0 8 0)) }
+      else { [void]$line.Children.Add((TB "$icon $($tm.text)" 14 $C.fg $false $false)) }
+      $line.VerticalAlignment = 'Center'; [void]$g.Children.Add($line); $tb.Child = $g; [void]$Left.Children.Add($tb)
+    }
+  }
+  if ($goneReal.Count -or $goneOld.Count) {
+    $gh = Sec '沒心跳' $goneReal.Count; $gh.ToolTip = "最後心跳逾 $DEAD_AFTER 秒且對不到程序,或已關閉;尚待確認交接"
+    $gopen = [bool]$script:Expanded.gone; $gnext = -not $gopen
+    if ($goneReal.Count) { $gb = (Btn $(if ($gopen) { '收起' } else { '展開' }) { SetGoneExpanded $gnext }.GetNewClosure() $false 10); $gb.VerticalAlignment = 'Center'; $gb.Margin = [Windows.Thickness]::new(10, 0, 0, 0); [void]$gh.Children.Add($gb) }    [void]$Left.Children.Add($gh)
+  }
+  if (($goneReal.Count -or $goneOld.Count) -and ($script:Expanded.gone -or -not $goneReal.Count)) {
+    foreach ($session in $goneReal) { [void]$Left.Children.Add((SessionCard $session)) }
+    if ($goneReal.Count) {
+      $names = ($goneReal | ForEach-Object { $_.task } | Sort-Object -Unique) -join ' '
+      # "交辦管家:註銷" button removed (tell the manager window directly)
+    }
+    if ($goneOld.Count) {   # same task is alive under a newer sid (/clear, resume, relaunch): just a note, not a 註銷 candidate
+      $oldNames = ($goneOld | ForEach-Object { $_.task } | Group-Object | ForEach-Object { "$($_.Name) ×$($_.Count)" }) -join ' · '
+      [void]$Left.Children.Add((M (TB "舊 session $($goneOld.Count) 筆,同名窗已有新 session,不需註銷(-Prune 會自動清):$oldNames" 12 $C.dim) 0 10 0 0))
+    }
+  }
+  if ($true) {
+  [void]$Left.Children.Add((Sec '更多' '' "警示 · 協作風險 · $($MgrName)收件 · 環境對帳"))
+  if ($model.alerts.Count) {
+    [void]$Left.Children.Add((Sec '警示' $model.alerts.Count))
+    $alertText = ($model.alerts | ForEach-Object { "$($_.head) · $($_.text -replace 'context','ctx')" }) -join "`n"
+    $alertBox = Box '#312827' $C.crit 4 '10,8'; $alertBox.Child = TB $alertText 12 $C.crit; [void]$Left.Children.Add($alertBox)
+  }
+  $riskBody = VStack; $riskLines = @()
+  foreach ($key in ($model.layers.Keys | Sort-Object)) { $riskLines += "${key}：$($model.layers[$key].Keys -join '、')（3 小時內）" }
+  foreach ($reply in ($model.unread | Sort-Object sec -Descending)) { $riskLines += "$($reply.task) · $($reply.file) · 未讀 $($reply.age)" }
+  foreach ($row in $model.mcpRows) { $riskLines += "$($row.task) · $($row.srv) · $($row.res) $($row.at) · $($row.detail)" }
+  if (-not $riskLines.Count) { $riskLines = @('目前沒有共用層動檔、reply 未讀或 MCP 呼叫紀錄。') }
+  [void]$riskBody.Children.Add((TB ($riskLines -join "`n") 12 $C.dim))
+  if ($model.unread.Count) {
+    $script:ReplyIndex = $script:ReplyIndex % $model.unread.Count; $reply = $model.unread[$script:ReplyIndex]; $task = $reply.task; $file = $reply.file
+    [void]$riskBody.Children.Add((TB "操作回覆 $($script:ReplyIndex + 1)/$($model.unread.Count)：$task · $file" 12 $C.fg))
+    $replyActions = Wrap
+    [void]$replyActions.Children.Add((Btn '下一則 reply' { NextReply }.GetNewClosure()))
+    [void]$riskBody.Children.Add($replyActions)   # 留言/交辦管家送達 buttons removed
+  }
+  $parallel = @($model.layers.Keys | Where-Object { $model.layers[$_].Count -ge 2 }).Count
+  $null = DetailSection 'risk' "協作風險 · 共用層並行 $parallel / reply 未讀 $($model.unread.Count)" $riskBody
+  $inboxBody = VStack
+  [void]$inboxBody.Children.Add((TB "requests 未結（14 天內）$($model.reqs) · 待驗收 $($model.valOpen) · 待拍板 $($model.pendOpen)`nreports/inbox $($model.inbox) 份未收" 12 $C.dim))
+  $inboxActions = Wrap
+  if ($model.mgr) { [void]$inboxActions.Children.Add((Btn "切到$($MgrName)" { FocusTask $MgrName }.GetNewClosure())) }
+  else { [void]$inboxActions.Children.Add((Btn "開$($MgrName)" { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-manager.ps1" -WindowStyle Hidden; Flash '已呼叫 butler-manager.ps1' }.GetNewClosure())) }
+  [void]$inboxBody.Children.Add($inboxActions)
+  $null = DetailSection 'inbox' "$($MgrName)收件 · 請求 $($model.reqs) / 待驗收 $($model.valOpen) / 待拍板 $($model.pendOpen)" $inboxBody
+  $envLines = @("環境快照 $($model.envAt)")
+  foreach ($project in $model.projectKeys) {
+    $projectName = $projects[$project]; if ($projectName -eq '待填') { $projectName = '' }
+    $occupants = @($model.byProject[$project] | Where-Object { $_ } | ForEach-Object { $_.task })
+    $git = $null; if ($projectDirs.ContainsKey($project)) { $git = GitOf $model.env $projectDirs[$project] }
+    $gitText = 'git 尚無資料'; if ($git) { $gitText = "$($git.branch) · 未 push $(if ($null -eq $git.unpushed) { '未知' } else { $git.unpushed }) · $($git.sub)" }
+    $envLines += "$project $projectName · $(if ($occupants.Count) { $occupants -join '、' } else { '空' })$(if ($occupants.Count -ge 2) { ' · 同專案多窗' }) · $gitText"
+  }
+  $envLines += "ACTIVE_WINDOWS 登記在飛 $($model.regOpen.Count)`n登記有、沒心跳：$($model.regNoHeart -join ' ')`n有心跳、未登記：$($model.liveNoReg -join ' ')"
+  $envLines += "claude $($model.procs) · bash $($model.nBash) · taskkill $($model.nKill) · conhost $($model.nCon)"
+  foreach ($session in $model.active) { $envLines += "$($session.task) 額度：5 小時 $($session.rl5)% / 7 天 $($session.rl7)%" }
+  foreach ($session in $model.gone) { $git = GitOf $model.env $session.cwd; $envLines += "$($session.task) · $($session.state) $($session.closedReason) · 最後 $(Clock $session.updated)$(if ($git) { " · 未 push $($git.unpushed)" })" }
+  $envBody = VStack; [void]$envBody.Children.Add((TB ($envLines -join "`n") 12 $C.dim))
+  $null = DetailSection 'env' "環境與對帳 · $($model.regNoHeart.Count + $model.liveNoReg.Count) 筆差異" $envBody
+  # schedule queue placeholder (future auto-dispatch); only when coordination/schedule has entries
+  if ($model.schedule.Count) { $schedBody = VStack; foreach ($q in $model.schedule) { [void]$schedBody.Children.Add((TB "$($q.text)   ($($q.file))" 12 $C.dim)) }; $null = DetailSection 'sched' "排程佇列(預留)· $($model.schedule.Count)" $schedBody }
+  }   # end of 詳情 tab
+  UpdateStageLabels
+  # Layout first, then restore the old offset; do not queue callbacks that may race user scrolling.
+  if ($tab -ne $script:RenderedTab) { $offset = 0; if ($script:TabScroll.ContainsKey($tab)) { $offset = $script:TabScroll[$tab] } }; $script:RenderedTab = $tab
+  $RailScroll.UpdateLayout(); $RailScroll.ScrollToVerticalOffset($offset)
+}
+
+[void]$win.FindName('TopActions').Children.Add((Btn '🛠 控制台維護' { MaintWindow }))
+[void]$win.FindName('TopActions').Children.Add((Btn '⤡ 迷你' { GoMini }.GetNewClosure()))
+[void]$win.FindName('StageActions').Children.Add((Btn '取消停靠' { if (Get-Command Stage-Undock -ErrorAction SilentlyContinue) { Stage-Undock }; UpdateStageLabels }.GetNewClosure()))
+[void]$win.FindName('StageActions').Children.Add((Btn '下一個等你的窗 →' { if (Get-Command Stage-Next -ErrorAction SilentlyContinue) { Stage-Next }; UpdateStageLabels }.GetNewClosure() $true))
+if (Test-Path "$PSScriptRoot\butler-live-stage.ps1") { . "$PSScriptRoot\butler-live-stage.ps1"; if (Get-Command Stage-Init -ErrorAction SilentlyContinue) { Stage-Init $win $Stage } }
+if (Test-Path "$PSScriptRoot\butler-live-alerts.ps1") { . "$PSScriptRoot\butler-live-alerts.ps1" }   # toast de-dup, single taskbar flash, overlay badge
+if (Test-Path "$PM\addons\slack\butler-live-slack.ps1") { . "$PM\addons\slack\butler-live-slack.ps1"; try { Slack-EnsureCfg; $script:SlackBtn = Btn (Slack-BtnText) { Slack-Toggle }.GetNewClosure(); $script:SlackBtn.ToolTip = '推手機(Slack 私訊):打開後紅色件立刻推、黃色件等滿 20 分推;設定在 coordination\live\slack.cfg'; [void]$win.FindName('TopActions').Children.Insert(0, $script:SlackBtn); $script:ListenBtn = Btn (Listen-BtnText) { Listen-Toggle }.GetNewClosure(); $script:ListenBtn.ToolTip = 'Slack 傳話(緊急停止):關掉後 Slack 上的回覆不會再送進任何視窗'; [void]$win.FindName('TopActions').Children.Insert(1, $script:ListenBtn); $script:ApproveBtn = Btn (Approve-BtnText) { Approve-Toggle }.GetNewClosure(); $script:ApproveBtn.ToolTip = 'Slack 核准(階段 1):開啟前會先顯示風險說明;只能在這裡開,Slack 上只能關'; [void]$win.FindName('TopActions').Children.Insert(2, $script:ApproveBtn) } catch {} }   # Slack phase 1 (manual switch)
+if (Test-Path "$PM\addons\mascot\butler-live-mascot.ps1") { . "$PM\addons\mascot\butler-live-mascot.ps1" }   # desktop mascot (replaces the Windows toast while the panel runs)
+# A2: reminder pass on every new model — red = toast once + flash once per event key; yellow = toast once per wait start; overlay = 等你 count
+function AlertPass($m) {
+  if (-not (Get-Command Alert-Red -ErrorAction SilentlyContinue)) { return }
+  # per-window 180 s debounce on top of the event key (see Alert-Cool); a suppressed key is remembered so it never fires late
+  $cool = [bool](Get-Command Alert-Cool -ErrorAction SilentlyContinue)
+  foreach ($r in $m.redItems) {
+    if ($cool -and $r.kind -eq 'perm' -and -not (Alert-Seen $r.key)) { $ck = (([string]$r.key) -split '\|')[0..1] -join '|'; if (Alert-Cool $ck 180) { Alert-Remember $r.key; continue } }
+    [void](Alert-Red $r.key "立刻處理:$($r.text)" '請切到該視窗親自處理;此通知不構成授權。' $r.task)
+  }
+  foreach ($s in $m.wait) { if ($s.waitType -eq 'decide' -and $s.task -ne $MgrName) {
+    $wk = "wait|$($s.sid)|$($s.stateAt)"
+    if ($cool -and -not (Alert-Seen $wk)) { if (Alert-Cool "wait|$($s.sid)" 180) { Alert-Remember $wk; continue } }
+    $b = [string]$s.waitText; if ($b.Length -gt 80) { $b = $b.Substring(0, 80) }; [void](Alert-Yellow $wk "$($s.task) 在等你" $b $s.task) } }
+  Alert-Overlay $m.wait.Count
+}
+# auto-deregister: 40 of 50 PANEL requests were the user pressing 「註銷沒心跳的窗」. A T-window that has been
+# closed / dead for 10 min (not superseded by a newer session, not already reported by the close flow) is now handed to the
+# manager automatically, once per session id. The manager still checks status / reports before removing the row.
+function AutoGone($m) {
+  if (-not $m -or -not $m.gone -or -not (Get-Command Alert-Seen -ErrorAction SilentlyContinue)) { return }
+  $now = NowEpoch; $new = @()
+  foreach ($g in $m.gone) {
+    if ($g.superseded -or $g.task -notmatch '^T-' -or -not $g.stateAt -or ($now - $g.stateAt) -lt 600) { continue }
+    $k = "autogone|$($g.sid)"; if (Alert-Seen $k) { continue }
+    Alert-Remember $k
+    $cf = Join-Path $CLOSEDIR "$($g.task).closed.md"
+    try { if ([IO.File]::Exists($cf) -and ([IO.File]::GetLastWriteTime($cf) -gt (Get-Date).AddHours(-12))) { continue } } catch {}   # the close flow already told the manager
+    $new += $g
+  }
+  if (-not $new.Count) { return }
+  $names = ($new | ForEach-Object { $_.task } | Sort-Object -Unique) -join ' '
+  try {
+    if (-not [IO.Directory]::Exists($REQDIR)) { [IO.Directory]::CreateDirectory($REQDIR) | Out-Null }
+    $rq = Join-Path $REQDIR "PANEL-$((Get-Date).ToString('yyyyMMdd-HHmmss'))-自動註銷-$($new.Count)窗.md"
+    [IO.File]::WriteAllText($rq, "# PANEL — 自動註銷沒心跳的 $($new.Count) 窗`n- 需要:登記`n- 內容:控制台偵測到這些窗已結束或沒心跳超過 10 分鐘:$names。請依 /close-window 核對報告、未讀 reply、未結 request 後在 ACTIVE_WINDOWS 註銷,並跑 butler-live.ps1 -Prune;有缺口才問 user。`n- 急迫:可先做別的`n- 來源:$($MgrName)控制台自動產生($((Get-Date).ToString('yyyy-MM-dd HH:mm')),非 user 按鈕)。不構成 push、gitlink bump、刪檔或對外動作的授權。`n", $U8)
+    Flash "已自動交辦$($MgrName)註銷:$names"
+  } catch {}
+}
+
+# Build runs in a background runspace (Start-ModelWorker in butler-live.ps1).
+# The UI thread ticks every second but only re-renders when (a) the worker produced a new model, (b) the render
+# signature changed (state / notif / notes / watcher / ctx bucket / minute), and (c) no mouse button is held down
+# (a rebuild between press and release used to swallow the click). Otherwise only the clock line is refreshed.
+$script:Worker = $null; $script:RenderedSeq = -1; $script:RenderedSig = ''
+function MouseHeld { try { return ([Windows.Input.Mouse]::LeftButton -eq [Windows.Input.MouseButtonState]::Pressed) } catch { return $false } }   # live state, never sticks
+function RenderSig($m) {
+  $parts = @([int]((NowEpoch) / 300), $m.wait.Count, $m.perm, $m.inbox, $m.pendOpen, $m.valOpen, $m.reqs, $m.unread.Count, $m.alerts.Count, $m.gone.Count, $m.regDiff, $m.rl5, $m.rl7, $m.rl5Reset, $m.rl7Reset, [int]$m.costSum, $m.schedule.Count, $m.envAt, $script:StageTask, $script:TabPick, "acct|$((ActiveAcct).key)|$((AcctSlots).Count)", $(if ($m.codex) { "$($m.codex.p5)|$($m.codex.p7)|$($m.codex.at)" } else { 'nocodex' }))
+  foreach ($ci in $m.close) { $parts += "close|$($ci.task)|$($ci.reviewed)|$($ci.missing -join ',')|$($ci.gaps -join ',')|$($ci.cdAt)|$($ci.cancelled)|$($ci.closing)|$($ci.mcpRecent)|$(if ($ci.manual) { $ci.manual.stage } else { '' })|$($ci.reports.processed.Count)" }
+  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)" }
+  $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
+  $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
+  return ($parts -join ';')
+}
+# every 5 min run butler-usage.ps1 hidden so each account's last figures get saved even if nobody asks.
+function UsageSnap { $n = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:UsageSnapAt -and ($n - $script:UsageSnapAt) -lt 300) { return }; $script:UsageSnapAt = $n; Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-usage.ps1",'-Json' }
+function Tick {
+  try {
+    if ([IO.File]::Exists($STOP)) { [IO.File]::Delete($STOP); $mini.Close(); $win.Close(); return }
+    $sh = $script:Worker.Shared
+    if ($sh.Err) { Flash "背景更新錯誤:$($sh.Err)" $true }
+    if ($sh.Seq -ne $script:RenderedSeq -and $sh.Model) {
+      if (MouseHeld) { return }   # try again next second
+      $m = $sh.Model; try { TrackUsage $m } catch {}; $sig = RenderSig $m
+      $script:Model = $m; $script:RenderedSeq = $sh.Seq
+      try { CloseTick $m } catch { Flash "close: $($_.Exception.Message)" $true }
+      if ($sig -ne $script:RenderedSig) { $script:RenderedSig = $sig; Render }
+      else { $ClockT.Text = "$($m.sessions.Count) 個視窗 · 最後更新 $((Get-Date).ToString('HH:mm:ss')) · 每 $Interval 秒更新(背景 $($sh.TookMs) ms)"; if ($mini.IsVisible) { RenderMini } }
+      try { AlertPass $m } catch { Flash "alert: $($_.Exception.Message)" $true }
+      try { if (Get-Command SlackPass -ErrorAction SilentlyContinue) { SlackPass $m } } catch { Flash "slack: $($_.Exception.Message)" $true }
+      try { if (Get-Command BoardPass -ErrorAction SilentlyContinue) { BoardPass $m } } catch { Flash "board: $($_.Exception.Message)" $true }
+      try { AutoGone $m } catch { Flash "autogone: $($_.Exception.Message)" $true }
+  try { UsageSnap } catch {}
+      try { LimitWatch $m } catch { Flash "limitwatch: $($_.Exception.Message)" $true }
+      try { AutoAcct $m } catch { Flash "autoacct: $($_.Exception.Message)" $true }
+    }
+    try { if (Get-Command Mascot-Poll -ErrorAction SilentlyContinue) { Mascot-Poll } } catch {}
+    MaybeSpawnCollector
+  } catch {
+    Flash "error: $($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" $true
+    try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) $($_.Exception.Message) @ L$($_.InvocationInfo.ScriptLineNumber)`n", $U8) } catch {}
+  }
+}
+$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromSeconds(1); $timer.Add_Tick({ Tick }.GetNewClosure())
+# NOTE: a `$script:` assignment inside a .GetNewClosure block lands in the closure's own module scope, not this script's
+# (that left $script:Worker null and the rail empty on ) — so the worker is started/stopped through functions.
+function StartWorker { $script:Worker = Start-ModelWorker $Interval }
+# Ctrl+Alt+M (batch 2): bring the panel up and dock the first waiting window (skips the manager)
+function HotkeyJump {
+  try {
+    if ($mini.IsVisible) { RestoreFull } else { $win.Show(); $win.WindowState = 'Normal'; [void]$win.Activate() }
+    $m = $script:Model; if (-not $m) { return }
+    $w = $m.wait | Where-Object { $_.task -ne $MgrName } | Select-Object -First 1
+    if ($w) { MarkSeen $w.sid; if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $w.task } else { FocusTask $w.task }; UpdateStageLabels } else { Flash '目前沒有在等你的窗。' }
+  } catch { Flash "hotkey: $($_.Exception.Message)" $true }
+}
+function StopWorker { Stop-ModelWorker $script:Worker; $script:Worker = $null }
+$win.Add_Loaded({ try { Snapshot 'recovery' | Out-Null } catch {}; if (Get-Command Alert-Init -ErrorAction SilentlyContinue) { Alert-Init $win; try { [void](Alert-RegisterHotkey $win { HotkeyJump }) } catch {} }; try { if (Get-Command Mascot-Init -ErrorAction SilentlyContinue) { Mascot-Init } } catch { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) mascot init: $($_.Exception.Message)`n", $U8) } catch {} }; StartWorker; $timer.Start(); if ([IO.File]::Exists($MODEF) -and [IO.File]::ReadAllText($MODEF).Trim() -eq 'mini') { GoMini } })
+$win.Add_Closed({ $timer.Stop(); StopWorker; if (Get-Command Mascot-Close -ErrorAction SilentlyContinue) { Mascot-Close }; try { $mini.Close() } catch {}; if ([IO.File]::Exists($PIDF)) { [IO.File]::Delete($PIDF) } })
+$app = New-Object Windows.Application; $app.ShutdownMode = 'OnMainWindowClose'; $app.MainWindow = $win
+[void]$app.Run($win)

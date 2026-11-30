@@ -1,0 +1,6 @@
+# keep bytes exactly as committed: PowerShell 5.1 depends on BOM / ASCII, bash breaks on CRLF
+*.ps1 -text
+*.cs  -text
+*.sh  text eol=lf
+*.png binary
+.githooks/* text eol=lf

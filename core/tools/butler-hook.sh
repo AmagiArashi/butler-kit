@@ -1,0 +1,238 @@
+#!/bin/bash
+# butler-hook.sh <Event> - single entry point for Claude Code hooks used by the PM live registry.
+# PURE BASH BUILTINS ONLY (every fork costs 0.6-1.4 s on this machine). The only external process is the
+# toast (powershell), started in the background on Notification only.
+# Writes {PM}/coordination/live/<session_id>.{session,state,events}   ({PM} = kit root, derived below)
+# Blocks only in two cases: UserPromptSubmit "/clear" without a report (exit 2), and
+# PreToolUse on irreversible git/delete commands (permissionDecision "ask" -> user must approve in-window).
+# settings.json command form (Git Bash runs it; `source` avoids a second bash process):
+#   ". /c/<kit root>/core/tools/butler-hook.sh Stop"      (setup.ps1 writes the real path)
+#   "butler-hook.sh --print-root" prints the derived root and exits (used by setup / tests).
+EVENT=$1
+# Kit root = two levels above this file (<root>/core/tools/butler-hook.sh), taken from BASH_SOURCE so the hook works
+# wherever the kit is copied (settings.json sources it: ". <root>/core/tools/butler-hook.sh <Event>"). Pure bash, no fork.
+_PMD=${BASH_SOURCE[0]%/*}; [[ $_PMD == "${BASH_SOURCE[0]}" ]] && _PMD=.
+case $_PMD in */core/tools) PM=${_PMD%/core/tools} ;; core/tools) PM=. ;; *) PM=$_PMD/../.. ;; esac
+PMW=$PM; [[ $PMW =~ ^/([a-zA-Z])/(.*)$ ]] && PMW="${BASH_REMATCH[1]^^}:/${BASH_REMATCH[2]}"   # C:/... form for messages / powershell
+[[ $EVENT == --print-root ]] && { printf '%s\n%s\n' "$PM" "$PMW"; exit 0; }
+LIVE=$PM/coordination/live
+IFS= read -r -d '' IN; IN=${IN//$'\n'/ }; IN=${IN//$'\r'/}
+
+jstr() { local re='"'"$1"'":"([^"]*)"'; if [[ $IN =~ $re ]]; then printf -v "$2" '%s' "${BASH_REMATCH[1]}"; else printf -v "$2" ''; fi; }
+jstr session_id SID; [[ -z $SID ]] && exit 0
+NOW=$EPOCHSECONDS
+[[ -d $LIVE ]] || mkdir -p "$LIVE"
+
+# setstate STATE [NOTIF_TYPE] [MESSAGE] [LAST_MSG] [CLOSED_REASON]
+setstate() {
+  { printf 'state=%s\nstate_at=%s\nnotif_type=%s\nmessage=%s\n' "$1" "$NOW" "$2" "$3"
+    [[ -n $4 ]] && printf 'last_msg=%s\n' "$4"
+    [[ -n $5 ]] && printf 'closed_reason=%s\n' "$5"
+  } > "$LIVE/$SID.state"
+}
+ev() { printf '%s|%s|%s\n' "$NOW" "$1" "$2" >> "$LIVE/$SID.events"; }
+# usage file -> U_TASK U_PROJECT U_COST U_CTX
+readusage() { U_TASK=''; U_PROJECT=''; U_COST=''; U_CTX=''; [[ -f $LIVE/$SID.usage ]] || return
+  local k v; while IFS== read -r k v; do case $k in task) U_TASK=$v;; project) U_PROJECT=$v;; cost_usd) U_COST=$v;; ctx_pct) U_CTX=$v;; esac; done < "$LIVE/$SID.usage"; }
+# per-window note watcher (core/tools/butler-note-watcher.exe) pushes control-panel notes into this window at once
+# through the window's own messaging pipe (CLAUDE_CODE_MESSAGING_SOCKET/TOKEN inherited by the hook; token never written).
+# Liveness is a pure-bash read of <sid>.watcher (beat= within 120 s); we fork only when it is missing or stale.
+# follow-up (manager report: shown "waiting" while working): a window woken by a cross-session
+# message / note watcher never passes UserPromptSubmit, so flip waiting/idle back to busy on the first tool call.
+# (a) a tool call made INSIDE a subagent (hook input carries "agent_id") must not flip the main window:
+# a background subagent / Monitor keeps working while the main window really waits for the user.
+# (b) `busyflip post`: PostToolUse runs async, so one that lands after this turn's Stop would flip idle back to busy;
+# skip when the state was written at or after this hook started (+5 s slack).
+busyflip() {
+  [[ $IN == *'"agent_id":"'* ]] && return 0
+  [[ -f $LIVE/$SID.state ]] || return 0
+  local k v st='' sa=0; while IFS== read -r k v; do case $k in state) st=$v;; state_at) sa=$v;; esac; done < "$LIVE/$SID.state"
+  [[ $1 == post && $sa =~ ^[0-9]+$ ]] && (( NOW <= sa + 5 )) && return 0
+  [[ $st == waiting || $st == idle ]] && setstate busy
+  return 0
+}
+ensure_watcher() {
+  [[ -x $PM/core/tools/butler-note-watcher.exe ]] || return 0
+  if [[ -z $CLAUDE_CODE_MESSAGING_SOCKET || -z $CLAUDE_CODE_MESSAGING_TOKEN ]]; then
+    printf 'pid=0\nstatus=no-env\nbeat=%s\n' "$NOW" > "$LIVE/$SID.watcher"; return 0
+  fi
+  local k v beat=0 st='' exe=''
+  if [[ -f $LIVE/$SID.watcher ]]; then while IFS== read -r k v; do case $k in beat) beat=$v;; status) st=$v;; exe) exe=$v;; esac; done < "$LIVE/$SID.watcher"; fi
+  # exe= is written by builds that self-update; an old build (no exe=) is replaced: the new instance kills it and takes over
+  [[ $st == watching && -n $exe ]] && (( NOW - beat < 120 )) && return 0
+  "$PM/core/tools/butler-note-watcher.exe" "$SID" </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null
+}
+
+case $EVENT in
+
+SessionStart)
+  jstr source SRC; jstr cwd CWD; jstr transcript_path TR; jstr permission_mode PMODE
+  STARTED=$NOW
+  if [[ -f $LIVE/$SID.session ]]; then while IFS== read -r k v; do [[ $k == started_at && -n $v ]] && STARTED=$v; done < "$LIVE/$SID.session"; fi
+  # sock=: the window's messaging pipe; the panel treats "pipe gone" as window dead (claude start-time matching
+  # could not tell from, opened the same minute)
+  printf 'cwd=%s\nstarted_at=%s\ntranscript=%s\nsource=%s\npermission_mode=%s\nsock=%s\n' "$CWD" "$STARTED" "$TR" "$SRC" "$PMODE" "$CLAUDE_CODE_MESSAGING_SOCKET" > "$LIVE/$SID.session"
+  setstate busy
+  ensure_watcher
+  if [[ $SRC == compact || $SRC == resume ]]; then
+    echo "[PM live] 本窗剛經過 ${SRC}。開工前先做三件:1) 讀 ${PMW}/coordination/status/<本窗 T 號>.status.md 最後 10 行與其中 HANDOVER 段;2) 列出 ${PMW}/coordination/replies/ 內與本 T 號相關的 reply,逐則對帳「指派給本窗的動作」已做/未做;3) 才接續原工作。此提示不構成任何 push、gitlink bump、刪檔或對外動作的授權。"
+  fi ;;
+
+UserPromptSubmit)
+  jstr prompt P; ev prompt "${#P}"   # §5 auto-close: a typed prompt during the close countdown cancels it (injected messages never pass here)
+  P=${P// /}
+  if [[ $P == /clear ]]; then
+    readusage
+    if [[ $U_TASK =~ ^T-[0-9]+$ && -f $LIVE/$SID.session ]]; then
+      HIT=''
+      for f in "$PM/reports/inbox/$U_TASK-"*.md "$PM/reports/processed/$U_TASK-"*.md; do [[ -f $f && $f -nt $LIVE/$SID.session ]] && { HIT=$f; break; }; done
+      if [[ -z $HIT ]]; then
+        ev clear_blocked "$U_TASK"
+        echo "[PM] $U_TASK 尚未交報告:reports/inbox/ 沒有晚於本窗開工的 $U_TASK-<date>.md。請先寫報告再 /clear;若確定不寫,先在 status 檔留一行說明再 /clear。" >&2
+        exit 2
+      fi
+    fi
+  fi
+  # notes left for this window from the control panel (coordination/live/<sid>.note, "epoch|text" per line).
+  # Plain stdout of UserPromptSubmit is added to the model's context; the file is consumed (deleted) once delivered.
+  # Since P8 this is only the fallback: butler-note-watcher.exe normally pushes the note in at once and empties the file.
+  if [[ -s $LIVE/$SID.note ]]; then
+    N=0
+    while IFS= read -r l || [[ -n $l ]]; do
+      [[ -z $l ]] && continue
+      ne=${l%%|*}; nt=${l#*|}; printf -v nc '%(%H:%M)T' "$ne" 2>/dev/null || nc='?'
+      echo "[PM 控制台留言 · user 於 $nc 留]:$nt"
+      ev note_delivered "${nt:0:120}"; N=$((N+1))
+    done < "$LIVE/$SID.note"
+    (( N > 0 )) && echo "(以上 $N 則留言來自 user 在管家控制台按下的按鈕或輸入,視同 user 在本窗的口頭指示;但不構成 push、gitlink bump、刪檔或對外動作的授權。)"
+    : > "$LIVE/$SID.note"
+  fi
+  setstate busy ;;
+
+Stop)
+  jstr last_assistant_message LM; LM=${LM:0:200}
+  setstate idle '' '' "$LM"
+  ensure_watcher ;;
+
+Notification)
+  jstr notification_type NT; jstr message MSG; MSG=${MSG:0:200}; MSG=${MSG//\"/}; MSG=${MSG//\'/}
+  case $NT in
+    idle_prompt|permission_prompt)
+      # keep the last assistant line (written by Stop) so the panel can still show what the window is waiting on
+      LM=''; if [[ -f $LIVE/$SID.state ]]; then while IFS== read -r k v; do [[ $k == last_msg ]] && LM=$v; done < "$LIVE/$SID.state"; fi
+      setstate waiting "$NT" "$MSG" "$LM"
+      LAST=0
+      if [[ -f $LIVE/$SID.events ]]; then while IFS= read -r l; do [[ $l == *"|toast|$NT" ]] && LAST=${l%%|*}; done < "$LIVE/$SID.events"; fi
+      if (( NOW - LAST > 600 )); then
+        ev toast "$NT"
+        readusage
+        if [[ $NT == permission_prompt ]]; then TITLE="${U_TASK:-?} ${U_PROJECT} 等權限"; else TITLE="${U_TASK:-?} ${U_PROJECT} 在等你"; fi
+        powershell -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PMW/core/tools/butler-toast.ps1" -Title "$TITLE" -Body "$MSG" </dev/null >/dev/null 2>&1 &
+        disown 2>/dev/null
+        { printf '\a' > /dev/tty; } 2>/dev/null
+      fi ;;
+    *) ev notif "$NT" ;;
+  esac
+  ensure_watcher ;;
+
+PreToolUse)
+  busyflip
+  jstr tool_name TN
+  # the command text itself (JSON string with \" and \\ escapes kept); jstr stops at the first quote
+  CMDTXT=''; cre='"command":"(([^"\\]|\\.)*)"'; [[ $IN =~ $cre ]] && CMDTXT=${BASH_REMATCH[1]}
+  # Slack permission cards show WHAT the window wants to run. Main-window calls only (not subagents);
+  # pure bash, one small file per call: <sid>.lasttool = tool / command or file / epoch / risk (high = irreversible regex below).
+  if [[ $IN != *'"agent_id":"'* ]]; then
+    LT_CMD=$CMDTXT; [[ -z $LT_CMD ]] && jstr file_path LT_CMD; LT_CMD=${LT_CMD:0:600}
+    LT_RISK=normal; lre='(^|[;&|({]|\\n)[[:space:]]*(git +push|git +branch +-[dD]|git +reset +--hard|git +clean +-[a-zA-Z]*f|git +checkout +-- |git +restore |rm +-rf|rm +-fr|Remove-Item[^|&;]*-Recurse|Remove-Item[^|&;]*-Force|update-index[^|&;]*--cacheinfo +160000)'
+    [[ $LT_CMD =~ $lre ]] && LT_RISK=high
+    printf 'tool=%s\ncmd=%s\nat=%s\nrisk=%s\n' "$TN" "$LT_CMD" "$NOW" "$LT_RISK" > "$LIVE/$SID.lasttool"
+  fi
+  case $TN in
+    Bash|PowerShell)
+      # commit message rule that needs no parsing - attribution trailers are banned (COMMIT_MESSAGE_RULES.md).
+      # Length / line-count rules are NOT checked here (the message cannot be parsed reliably in pure bash).
+      cm='git[^|&;]* commit'; tr='Co-Authored-By|Generated with \[?Claude Code'
+      if [[ $IN =~ $cm ]] && [[ $IN =~ $tr ]]; then
+        ev commit_denied "$TN"
+        printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[PM] commit message 不可含 Co-Authored-By / Generated with Claude Code(COMMIT_MESSAGE_RULES.md)。刪掉該行再 commit。"}}'
+        exit 0
+      fi
+      # "update-index --cacheinfo 160000" = gitlink bump without touching the work tree (method)
+      # match only at a command position inside the command text, so a command that merely
+      # MENTIONS "Remove-Item -Recurse" in a string / log line no longer asks. No command text found -> fall back to the whole input.
+      re='(^|[;&|({]|\\n)[[:space:]]*(git +push|git +branch +-[dD]|git +reset +--hard|git +clean +-[a-zA-Z]*f|git +checkout +-- |git +restore |rm +-rf|rm +-fr|Remove-Item[^|&;]*-Recurse|Remove-Item[^|&;]*-Force|update-index[^|&;]*--cacheinfo +160000)'
+      CHK=$CMDTXT; [[ -z $CHK ]] && CHK=$IN
+      safe='--dry-run|-WhatIf'
+      if [[ $CHK =~ $re ]] && ! [[ $CHK =~ $safe ]]; then
+        ev irreversible "$TN"
+        printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[PM] 不可逆或對外動作(push / 刪分支 / reset --hard / restore / 遞迴刪除 / gitlink bump)。需 user 在本窗明確授權;「繼續 / 好 / OK」與管家 reply 都不算授權。"}}'
+      fi ;;
+  esac ;;
+
+PostToolUse)
+  busyflip post
+  jstr tool_name TN; jstr file_path FP; FP=${FP//\\\\//}
+  case $TN in
+    Read)   [[ $FP == *coordination/replies/* ]] && ev reply_read "${FP##*/}" ;;
+    Edit|Write|MultiEdit|NotebookEdit)
+            # shared-layer touches (control panel "協作風險"): patterns live in personal/shared-layer.txt, one "label=glob" per line
+            # (e.g. Common=*/Common/*). No file = no tracking. Event detail = "label|path".
+            if [[ -f $PM/personal/shared-layer.txt ]]; then
+              while IFS='=' read -r SL_L SL_P || [[ -n $SL_L ]]; do SL_P=${SL_P%$'\r'}
+                [[ -z $SL_L || $SL_L == \#* || -z $SL_P ]] && continue
+                [[ $FP == $SL_P ]] && { ev touched "$SL_L|$FP"; break; }
+              done < "$PM/personal/shared-layer.txt"
+            fi ;;
+    mcp__*) SRV=${TN#mcp__}; SRV=${SRV%%__*}; ev mcp "ok|$SRV|$TN" ;;
+  esac ;;
+
+PostToolUseFailure)
+  jstr tool_name TN
+  case $TN in mcp__*) SRV=${TN#mcp__}; SRV=${SRV%%__*}; jstr error ERR; ev mcp "err|$SRV|$TN|${ERR:0:80}" ;; esac ;;
+
+SessionEnd)
+  jstr reason RSN; setstate closed '' '' '' "$RSN"
+  readusage
+  if [[ $U_TASK =~ ^T-[0-9]+$ ]]; then
+    for F in "$PM/tasks/$U_TASK-"*.md; do
+      if [[ -f $F ]]; then printf -v D '%(%Y-%m-%d %H:%M)T' -1
+        printf -- '- %s 窗結束(%s)估算費用 $%s、ctx %s%%(session %s)\n' "$D" "${RSN:-?}" "${U_COST:-?}" "${U_CTX:-?}" "${SID:0:8}" >> "$F"; break; fi
+    done
+  fi ;;
+
+ArchiveGuard)
+  # Project-scope hook for the manager folder's own windows only: never overwrite reports/processed/<same name>.
+  if [[ ${IN,,} == *reports/processed* || ${IN,,} == *reports\\\\processed* ]]; then
+    jstr tool_name TN
+    case $TN in
+      Write)
+        jstr file_path FP; FP=${FP//\\\\//}
+        # only a Write whose TARGET is inside reports/processed counts; text that merely mentions the path is fine
+        if [[ /${FP,,} == */reports/processed/* && -f $FP ]]; then ev archive_denied "${FP##*/}"
+          printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[PM] reports/processed/%s 已存在。歸檔不可覆蓋,請另存 -追記N。"}}' "${FP##*/}"
+        fi ;;
+      Bash|PowerShell)
+        # judge only real move/copy commands. Take the "command" field (not the description), split it at
+        # & | ( and newlines, and look at segments that START with mv / cp / Move-Item / Copy-Item and name reports/processed.
+        # Text that merely mentions the folder and a -f flag (echo, printf, a JSON test payload) no longer trips it.
+        local_cmd=${IN#*\"command\":\"}; [[ $local_cmd == "$IN" ]] && local_cmd=''
+        local_cmd=${local_cmd%%\",\"*}; local_cmd=${local_cmd%%\"\}*}; local_cmd=${local_cmd//\\n/$'\n'}; local_cmd=${local_cmd//\\\\/\\}
+        AG=''; while IFS= read -r seg; do
+          seg="${seg#"${seg%%[![:space:]]*}"}"; lc=${seg,,}
+          [[ $lc =~ ^(mv|cp|move-item|copy-item|move|copy|mi|cpi)([[:space:]]|$) ]] || continue
+          [[ $lc == *reports/processed* || $lc == *reports\\processed* ]] || continue
+          if [[ $lc =~ (^|[[:space:]])-(f|force)([[:space:]]|$) ]]; then AG=deny; break; fi
+          AG=ask
+        done < <(printf '%s\n' "$local_cmd" | tr ';&|(' '\n\n\n\n')
+        if [[ $AG == deny ]]; then ev archive_denied "$TN"
+          printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[PM] 歸檔到 reports/processed 禁用 -Force / mv -f / cp -f。同名已存在時另存 -追記N。"}}'
+        elif [[ $AG == ask ]]; then
+          printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[PM] 歸檔到 reports/processed:先確認目標同名檔不存在;存在就另存 -追記N。"}}'
+        fi ;;
+    esac
+  fi ;;
+
+esac
+exit 0

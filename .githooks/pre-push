@@ -1,0 +1,10 @@
+#!/bin/sh
+# butler-kit: refuse to push commits whose author or committer e-mail is not a GitHub noreply address.
+zero=0000000000000000000000000000000000000000
+while read -r lref lsha rref rsha; do
+  [ "$lsha" = "$zero" ] && continue
+  if [ "$rsha" = "$zero" ]; then range="$lsha"; else range="$rsha..$lsha"; fi
+  bad=$(git log --format='%h %ae %ce' $range | awk '$2 !~ /@users\.noreply\.github\.com$/ || $3 !~ /@users\.noreply\.github\.com$/')
+  if [ -n "$bad" ]; then echo "pre-push: these commits have a non-noreply e-mail:" >&2; echo "$bad" >&2; exit 1; fi
+done
+exit 0

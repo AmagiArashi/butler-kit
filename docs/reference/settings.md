@@ -1,0 +1,33 @@
+# 設定值
+
+## personal\butler.cfg
+`setup.ps1` 產生,一行一個 `名稱=值`,`#` 開頭是註解。手改後要重開控制台與管家窗。
+
+| 名稱 | 預設 | 可填什麼 | 說明 | 範例 |
+|---|---|---|---|---|
+| `manager_name` | 管家 | 任何名字 | 管家視窗的名字(視窗標題、控制台顯示、任務代號) | `manager_name=總管` |
+| `default_model` | `opus` | Claude Code 的 model 名 | 開新窗沒指定時用的 model | `default_model=sonnet` |
+| `claude_config_dir` | `%USERPROFILE%\.claude` | 資料夾路徑 | Claude Code 設定資料夾。不是預設時,開窗會帶 `CLAUDE_CONFIG_DIR` | `claude_config_dir=C:\Users\<你>\.claude-butlertest` |
+| `projects_root` | butler-kit 的上一層 | 資料夾路徑 | 你的專案放哪 | `projects_root=C:\work` |
+| `auto_switch` | `on` | `on`、`off` | 帳號用完自動換(沒有 `auto.cfg` 時的預設) | `auto_switch=off` |
+| `switch_at` | `100` | 50~100 | 用到幾 % 算用完;100 = 被拒才換 | `switch_at=95` |
+| `accounts_dir` | 見說明 | 資料夾路徑 | 存帳號登入的地方。預設:設定資料夾是預設時 `%USERPROFILE%\.claude-accounts`,否則 `<設定資料夾>-accounts` | (通常不用填) |
+| `window_tag` | 見說明 | 英數字、`none` | 加在視窗標題後的標記 ` [標記]`,讓同一台電腦上兩套安裝的控制台只找自己的窗。預設:設定資料夾是預設時不加,否則用設定資料夾名(例 `butlertest`);`none` = 不加 | `window_tag=lab` |
+| `special_root` | 見說明 | 資料夾路徑 | 特殊帳號各自的設定資料夾。預設同上規則,結尾 `-special` | (通常不用填) |
+
+## personal\ 其他檔
+| 檔 | 格式 | 說明 | 範例 |
+|---|---|---|---|
+| `projects.csv` | `project,name,dir`(舊版欄名 `game` 也讀得到) | 專案代號、顯示名、工作目錄。`PM` 那一列是管家自己 | `app1,我的 App,C:\work\app1` |
+| `RULES.md` | Markdown | 你的專屬規則,分「開窗前 / 收報時 / 結窗前 / push 前」;只能加嚴 | 見 `personal.example\RULES.md` |
+| `shared-layer.txt` | `標籤=glob` | 共用層路徑;多窗同時改到會在控制台警示 | `Common=*/Common/*` |
+| `git-subdirs.txt` | 一行一個相對路徑 | 每個專案底下另外查分支的子 repo | `libs\shared` |
+| `usage-accounts.csv` | `provider,key,label` | 用量表的帳號顯示名 | `claude,1a2b3c4d,工作帳號` |
+| `templates\_inc-personal.md` | Markdown | 會附進每份 primer 的個人規則 | |
+
+## coordination\live\ 執行時設定
+| 檔 | 誰寫 | 說明 |
+|---|---|---|
+| `accounts\auto.cfg` | setup / 控制台 | `enabled=0|1`、`threshold=N`;控制台底部「自動切換」點一下就切換 |
+| `accounts\protected.cfg` | setup / 控制台 | 特殊帳號名單,一行一個 |
+| `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,見 [addon-slack](../how-to/addon-slack.md) |

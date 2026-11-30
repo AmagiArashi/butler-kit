@@ -1,0 +1,11 @@
+#!/bin/sh
+# butler-kit: refuse commits whose author or committer e-mail is not a GitHub noreply address.
+# Enabled by: git config --local core.hooksPath .githooks
+for who in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+  mail=$(git var "$who" | sed -n 's/.*<\(.*\)>.*/\1/p')
+  case "$mail" in
+    *@users.noreply.github.com) ;;
+    *) echo "pre-commit: $who e-mail <$mail> is not a GitHub noreply address; set repo-local user.email first." >&2; exit 1 ;;
+  esac
+done
+exit 0

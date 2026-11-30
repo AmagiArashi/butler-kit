@@ -1,0 +1,2 @@
+# one relative path per line, e.g.
+# libs\shared
