@@ -148,7 +148,7 @@ function Run-Doctor {
   foreach ($x in 'butler-live.exe', 'butler-note-watcher.exe') { if (Test-Path (Join-Path $Root "core\tools\$x")) { Add-Row 'PASS' $x '存在' } else { Add-Row 'WARN' $x '不存在(重跑 setup.ps1;沒有 note-watcher 時留言改在下一句帶入)' } }
   $miss = @(); foreach ($p in 'TASK_BOARD.md', 'ACTIVE_WINDOWS.md', 'PENDING_DECISIONS.md', 'VALIDATION_QUEUE.md', 'INBOX.md', 'DONE_ARCHIVE.md', 'coordination\live', 'reports\inbox', 'tasks', 'personal\butler.cfg', 'personal\projects.csv', '.claude\skills') { if (-not (Test-Path (Join-Path $Root $p))) { $miss += $p } }
   if ($miss.Count) { Add-Row 'FAIL' '執行資料' "缺:$($miss -join ', ')(重跑 setup.ps1)" } else { Add-Row 'PASS' '執行資料' 'SoT、coordination、reports、tasks、personal、skills 都在' }
-  Add-Row 'INFO' '版本' "$VERSION · $(if (Test-Path (Join-Path $Root '.git')) { 'git clone 安裝(更新:git pull)' } else { 'zip 安裝(更新:下載新 zip 解壓覆蓋)' })"
+  Add-Row 'INFO' '版本' "$VERSION · $(if (Test-Path (Join-Path $Root '.git')) { 'git clone 安裝(更新:git pull)' } else { 'zip 安裝(更新:setup.ps1 -Zip <新 zip>)' })"
   Add-Row 'INFO' '設定值' "管家名稱=$MgrName · model=$($BUTLER.default_model) · 自動換帳號=$($BUTLER.auto_switch) $($BUTLER.switch_at)%"
   $rows | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Output
   if (@($rows | Where-Object { $_.結果 -eq 'FAIL' }).Count) { return 1 } else { return 0 }
