@@ -8,6 +8,7 @@
 #   projects_root      folder that holds your projects (used by setup / open-worker)
 #   auto_switch        on | off: swap accounts automatically when one is used up (default: on)
 #   switch_at          percent of the 5h / 7d window that counts as used up (default: 100)
+#   show_codex         on | off: Codex usage in the console (setup.ps1 -Addon codex turns it on; default: off)
 #   accounts_dir       saved account slots (default: %USERPROFILE%\.claude-accounts, or <claude_config_dir>-accounts when that is not the default)
 #   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
 #   window_tag         tag added to window titles, " [tag]" (default: none for the default config folder, else its name, e.g. butlertest;
@@ -22,6 +23,7 @@ function Read-ButlerCfg([string]$root) {
     projects_root     = ''
     auto_switch       = 'on'
     switch_at         = '100'
+    show_codex        = 'off'
   }
   $p = Join-Path $root 'personal\butler.cfg'
   try {
@@ -64,5 +66,14 @@ function Butler-TitlePattern([string]$task) {
   $own = if ($BUTLER.window_tag) { '(?=.*\[' + [regex]::Escape($BUTLER.window_tag) + '\]\s*$)' } else { '(?!.*\[[A-Za-z0-9_-]+\]\s*$)' }
   return '^' + $own + $core
 }
+# Claude Code: the native claude.exe first (PATH, then %USERPROFILE%\.local\bin), else the npm claude.cmd. A .cmd needs cmd.exe /c
+# when Windows Terminal starts it; the console's close / liveness checks only recognise claude.exe processes.
+function Find-ClaudeExe {
+  $e = (Get-Command claude.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+  if (-not $e) { $p = Join-Path $env:USERPROFILE '.local\bin\claude.exe'; if (Test-Path $p) { $e = $p } }
+  if (-not $e) { $e = (Get-Command claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+  return $e
+}
+function Butler-ClaudeCommand { $e = Find-ClaudeExe; if (-not $e) { $e = Join-Path $env:USERPROFILE '.local\bin\claude.exe' }; if ($e -like '*.cmd') { return @('cmd.exe', '/c', $e) }; return @($e) }
 $BUTLER = Read-ButlerCfg $PM
 $MgrName = [string]$BUTLER.manager_name

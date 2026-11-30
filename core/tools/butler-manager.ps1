@@ -22,9 +22,8 @@ foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE_CODE_
   Remove-Item ('Env:' + $v) -ErrorAction SilentlyContinue
 }
 Set-ButlerClaudeEnv   # the manager uses the configured Claude config folder too
-$claudeExe = (Get-Command claude.exe -ErrorAction SilentlyContinue).Source
-if (-not $claudeExe) { $claudeExe = Join-Path $env:USERPROFILE '.local\bin\claude.exe' }
-Start-Process wt.exe -ArgumentList 'new-tab','--title',('"'+$title+'"'),'--suppressApplicationTitle','--tabColor','#e8903f','--startingDirectory',$dir,('"'+$claudeExe+'"'),'--model',$Model
+$claudeCmd = @(Butler-ClaudeCommand | ForEach-Object { '"' + $_ + '"' })   # claude.exe, or cmd.exe /c claude.cmd (npm install)
+Start-Process wt.exe -ArgumentList 'new-tab','--title',('"'+$title+'"'),'--suppressApplicationTitle','--tabColor','#e8903f','--startingDirectory',$dir,$claudeCmd,'--model',$Model
 Write-Output "launched Manager window ($Model)"
 # also open the live control panel (native window, single instance; see core/docs/console-manual.md)
 $panel = Join-Path $PSScriptRoot 'butler-live.exe'

@@ -1,5 +1,5 @@
 ﻿# butler-live-stage.ps1 - docking stage for the PM control panel (route 1 "停靠舞台", ).
-# Dot-sourced by butler-live-ui.ps1 after $win and the $Stage Border exist. Logic owned by Claude ; UI by Codex.
+# Dot-sourced by butler-live-ui.ps1 after $win and the $Stage Border exist. 
 # Nothing here types into a window, opens one, or closes one. It only MOVES an existing Windows Terminal window
 # (title = T id) onto the stage rectangle and keeps it there while the panel moves or resizes.
 #   Stage-Init $win $stageBorder   once

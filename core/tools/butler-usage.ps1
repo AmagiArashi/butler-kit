@@ -106,7 +106,7 @@ function Save-Snap($row, $key, $label) {
 }
 function Load-Snaps { $out = @(); foreach ($f in [IO.Directory]::GetFiles($ACC, '*.json')) { try { $out += ([IO.File]::ReadAllText($f, $U8) | ConvertFrom-Json) } catch {} }; $out }
 
-$Providers = @('Get-ClaudeUsage', 'Get-CodexUsage')
+$Providers = @('Get-ClaudeUsage'); if ([string]$BUTLER.show_codex -eq 'on') { $Providers += 'Get-CodexUsage' }   # Codex is an addon
 $rows = @(); foreach ($p in $Providers) { try { $rows += @(& $p) } catch { $rows += (Row ($p -replace '^Get-|Usage$', '').ToLower() '?' $null 0 $null 0 '' 0 "error: $($_.Exception.Message)") } }
 
 # attribute the live rows to an account, save them, then add the other saved accounts

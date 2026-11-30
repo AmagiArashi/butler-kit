@@ -538,7 +538,7 @@ function Build {
   $old = @($unread | Where-Object { $_.sec -gt 1800 }); if ($old.Count) { $alerts += AddAlert 'warn' 'reply 未讀' "$($old.Count) 份超過 30 分鐘沒被對應窗讀到:$(($old | ForEach-Object { $_.task }) -join ' · ')。" }
   if ($inbox) { $alerts += AddAlert 'info' 'reports/inbox' "$inbox 份報告待收。" }
   $byProject = @{}; foreach ($a in $active) { if (-not $byProject.ContainsKey($a.project)) { $byProject[$a.project] = @() }; $byProject[$a.project] += $a }
-  $codex = $null; try { $codex = CodexQuota } catch { $codex = $null }
+  $codex = $null; if ([string]$BUTLER.show_codex -eq 'on') { try { $codex = CodexQuota } catch { $codex = $null } }   # Codex is an addon: hidden unless setup -Addon codex
   $closeRows = @(); try { $closeRows = @(CloseRows $sessions $unread $now) } catch { $closeRows = @() }
   # 立刻處理 (red) items + wait-type counts + unread count ----
   $redItems = @()   # [pscustomobject] key / text / task — key is the toast/flash de-dup key (window + event)

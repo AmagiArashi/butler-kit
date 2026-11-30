@@ -144,7 +144,7 @@ function TextInput($placeholder) {
 # ---- Persistent window skeleton: Stage is created exactly once. ----
 $xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="$($MgrName)控制台" Width="1400" Height="860" MinWidth="1000" MinHeight="540" Background="$($C.bg)" Foreground="$($C.fg)" FontFamily="Microsoft JhengHei UI, Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen">
+ Title="$(Butler-Title "$($MgrName)控制台")" Width="1400" Height="860" MinWidth="1000" MinHeight="540" Background="$($C.bg)" Foreground="$($C.fg)" FontFamily="Microsoft JhengHei UI, Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen">
  <DockPanel>
   <Border DockPanel.Dock="Top" Padding="14,5" BorderBrush="$($C.line)" BorderThickness="0,0,0,1">
    <DockPanel><StackPanel Name="TopActions" DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right"/>
@@ -1164,7 +1164,8 @@ function QuotaCells($model) {
   # current login and gets the live figures from the model. No snapshot yet => one cell per provider from the model alone.
   $cells = @(); $snaps = @()
   try { $dir = "$LIVE\accounts"; if ([IO.Directory]::Exists($dir)) { foreach ($fp in [IO.Directory]::GetFiles($dir, '*.json')) { try { $snaps += ([IO.File]::ReadAllText($fp, $U8) | ConvertFrom-Json) } catch {} } } } catch {}
-  foreach ($prov in 'claude', 'codex') {
+  $provs = @('claude'); if ([string]$BUTLER.show_codex -eq 'on') { $provs += 'codex' }   # Codex cell only with the codex addon
+  foreach ($prov in $provs) {
     $mine = @($snaps | Where-Object { $_.provider -eq $prov } | Sort-Object { [long]$_.asOf } -Descending)
     $title = $(if ($prov -eq 'claude') { 'Claude' } else { 'Codex' })
     $fig = $null

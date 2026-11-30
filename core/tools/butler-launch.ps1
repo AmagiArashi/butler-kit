@@ -210,11 +210,10 @@ if ($Account) {
   $swl = @(); if (Test-Path $swf) { $swl = @([IO.File]::ReadAllLines($swf, $u8s) | Where-Object { $_ -and $_ -notmatch ('^' + [regex]::Escape($Task) + '=') }) }
   if (-not $NoLaunch) { $swl += "$Task=$Account"; [void][IO.Directory]::CreateDirectory((Split-Path $swf)); [IO.File]::WriteAllLines($swf, $swl, $u8s) }
 }
-$claudeExe = (Get-Command claude.exe -ErrorAction SilentlyContinue).Source
-if (-not $claudeExe) { $claudeExe = Join-Path $env:USERPROFILE '.local\bin\claude.exe' }
 $prompt = ($task1 + 'Always converse with the user in Traditional Chinese as used in Taiwan.') -replace '"', "'"
 function WtArg([string]$s) { $s = $s -replace ';', '\;'; if ($s -match '[\s"]' -or $s -eq '') { $s = '"' + ($s -replace '(\\+)$', '$1$1') + '"' }; return $s }
-$claudeArgs = @($claudeExe); if ($Resume) { $claudeArgs += @('--resume', $Resume) }
+$claudeArgs = @(Butler-ClaudeCommand);   # claude.exe, or cmd.exe /c claude.cmd (npm install)
+ if ($Resume) { $claudeArgs += @('--resume', $Resume) }
 $claudeArgs += @('--model', $Model, '--name', $Task, $prompt)
 $cmd = ($claudeArgs | ForEach-Object { WtArg $_ }) -join ' '
 # --title value has spaces -> embed quotes in the element (Start-Process arrays don't auto-quote).
