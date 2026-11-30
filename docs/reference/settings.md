@@ -38,4 +38,6 @@
 | `accounts\protected.cfg` | setup / 控制台 | 特殊帳號名單,一行一個 |
 | `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,見 [addon-slack](../how-to/addon-slack.md) |
 | `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
+| `mgr-wake.cfg` | 你(選填) | `enabled=off` 關掉「有新報告 / request 就叫醒管家」(預設開)。管家自己的背景監看已經提醒過的檔不會再叫 |
+| `manager-notified.txt` | 管家的背景監看 | 已提醒過的報告 / request 檔名,每個只提醒一次 |
 | `auto-deregister.log` | 控制台 | 關窗後自動註銷的紀錄:條件全過就自己刪 `ACTIVE_WINDOWS.md` 那一列,沒過就寫 PANEL request 通知管家 |

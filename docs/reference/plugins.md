@@ -24,7 +24,7 @@
 Register-ButlerData @{
   name     = 'my-plugin'
   collect  = { param($cx) ... }      # 慢速收集(背景,約 10 分鐘一次);回傳值存在 env.plugins.<name>
-  classify = { param($cx) ... }      # 視窗停下來時判斷在等什麼;回傳 $null 或 @{ waitType; extKind; dueAt; dueText }
+  classify = { param($cx) ... }      # 視窗停下來時判斷在等什麼;回傳 $null 或 @{ waitType; extKind; dueAt; dueText; why }
   build    = { param($m) ... }       # 每輪整理資料時;可改 $m
 }
 ```
@@ -32,6 +32,7 @@ Register-ButlerData @{
 - `classify` 的 `$cx`:`sid`、`task`、`project`、`cwd`、`state`、`notif`、`waitText`(視窗最後一則訊息)、`now`。只有在 kit 自己判不出來(不是等權限、訊息也不是 ⏳ 開頭)時才問插件,第一個回答的插件算數。
   - `waitType = 'external'`:不是在等你,列到「等時間」;可再給 `extKind`(圖示由 ui.ps1 的 `extIcons` 決定)、`dueAt`(epoch)、`dueText`。
   - 其他名稱(例 `'unity'`):算「在等你」,狀態文字由 ui.ps1 的 `status` 決定。
+  - `why`:一句判斷理由,顯示在卡片滑鼠提示的「判斷依據」(沒給就寫「插件 <名稱> 判為 <waitType>」)。
 - `build` 的 `$m`(整個控制台的資料):
   - `$m.plugins.<name> = ...`:放自己的資料,給 ui.ps1 用;
   - `$m.redItems`、`$m.alerts`、`$m.timers`(加完 kit 會重新排序)、`$m.waitTypes`;

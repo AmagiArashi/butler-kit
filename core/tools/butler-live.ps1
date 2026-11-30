@@ -137,6 +137,7 @@ function LoadSessions {
     $state = $st.state; if (-not $state) { $state = 'unknown' }
     $stateAt = $st.state_at -as [long]; if (-not $stateAt) { $stateAt = $upd }
     $notifT = $st.notif_type
+    $why = @("hook $(Clock $stateAt) 寫 $state$(if ($notifT) { "($notifT)" })")   # 判斷依據: one line per re-classification, shown in the card tooltip
     # follow-up: a window resumed by a cross-session message never passes UserPromptSubmit, so hooks can leave
     # state=waiting/idle while it works. The transcript grows with every turn: modified well after state_at => busy.
     # when Claude Code's own status file exists for a LIVE process, it is the authority; the two guesses
@@ -146,12 +147,13 @@ function LoadSessions {
     $cc = $null; if ($script:ccStatus) { $cc = $script:ccStatus[$sid] }
     $ccLive = $false; try { $ccLive = [bool]($cc -and $cc.status -and $cc.pid -and $script:procInfo.ContainsKey([int]$cc.pid)) } catch {}
     if (-not $ccLive -and ($state -eq 'waiting' -or $state -eq 'idle') -and $se.transcript) {
-      try { $tp = $se.transcript -replace '\\\\', '\'; if ([IO.File]::Exists($tp)) { $tm = Epoch ([IO.File]::GetLastWriteTime($tp)); if ($tm -gt ($stateAt + 10)) { $state = 'busy'; $notifT = ''; $stateAt = $tm } } } catch {}
+      try { $tp = $se.transcript -replace '\\\\', '\'; if ([IO.File]::Exists($tp)) { $tm = Epoch ([IO.File]::GetLastWriteTime($tp)); if ($tm -gt ($stateAt + 10)) { $state = 'busy'; $notifT = ''; $stateAt = $tm; $why += "對話紀錄 $(Clock $tm) 還在增加 → 執行中" } } } catch {}
     }
     # Claude Code 自己寫 ~/.claude/sessions/<pid>.json
     # (status / waitingFor / statusUpdatedAt),不經 hook。有這個檔且比 hook 的 state_at 新,就以它為準。只有部分版本/視窗會寫,沒有就照舊。
     $cc = $null; if ($script:ccStatus) { $cc = $script:ccStatus[$sid] }
     if ($cc -and $cc.at -ge ($stateAt - 2)) {
+      $why += "Claude 狀態檔 $(Clock $cc.at) = $($cc.status)$(if ($cc.waitingFor) { "($($cc.waitingFor))" })"
       switch -Regex ([string]$cc.status) {
         '^(working|shell|busy|running|tool)' { $state = 'busy'; $notifT = ''; $stateAt = $cc.at }
         '^idle'                               { if ($state -ne 'waiting' -or $cc.at -gt $stateAt) { $state = 'idle'; $notifT = ''; $stateAt = $cc.at } }
@@ -171,8 +173,8 @@ function LoadSessions {
         $am = $script:actMem[$sid]; if (-not $am) { $am = @{ last = 0; first = 0; quietSince = 0 }; $script:actMem[$sid] = $am }
         if ($rate -ge 40) { if (($now - $am.last) -gt 45) { $am.first = $now }; $am.last = $now; $am.quietSince = 0 }
         elseif ($rate -ge 0 -and $rate -lt 15) { if (-not $am.quietSince) { $am.quietSince = $now } }   # idle band is 0..11 ms/s (a cut at 5 never let the clock run); 15..40 = unclear, clock untouched
-        if (-not $ccLive -and $state -in 'waiting', 'idle' -and $am.last -and ($now - $am.last) -le 45 -and $am.last -gt $stateAt) { $state = 'busy'; $notifT = ''; $stateAt = $am.first; $actSrc = 'cpu' }
-        elseif ($state -eq 'busy' -and $am.quietSince -and ($now - $am.quietSince) -ge 300 -and $am.quietSince -gt $stateAt) { $state = 'idle'; $notifT = ''; $stateAt = $am.quietSince; $actSrc = 'cpu' }   # hook said busy but the whole tree has been silent 5 min: the Stop hook was lost
+        if (-not $ccLive -and $state -in 'waiting', 'idle' -and $am.last -and ($now - $am.last) -le 45 -and $am.last -gt $stateAt) { $state = 'busy'; $notifT = ''; $stateAt = $am.first; $actSrc = 'cpu'; $why += "程序 CPU 45 秒內有動 → 執行中" }
+        elseif ($state -eq 'busy' -and $am.quietSince -and ($now - $am.quietSince) -ge 300 -and $am.quietSince -gt $stateAt) { $state = 'idle'; $notifT = ''; $stateAt = $am.quietSince; $actSrc = 'cpu'; $why += "程序 CPU 從 $(Clock $am.quietSince) 安靜滿 5 分 → 閒置(Stop hook 遺失)" }   # hook said busy but the whole tree has been silent 5 min: the Stop hook was lost
       }
     } catch {}
     # pipe-based liveness. sock= comes from .session (hook) or the live .watcher file; the pipe vanishes the moment
@@ -185,15 +187,15 @@ function LoadSessions {
     if ($sock) {
       $pn = $sock.Substring($sock.LastIndexOf('\') + 1); if ($sock -match 'LOCAL\\') { $pn = 'LOCAL\' + $pn }
       if ($null -eq $script:pipeSet) { $script:pipeSet = @{}; try { foreach ($pp in [IO.Directory]::GetFiles('\\.\pipe\')) { $script:pipeSet[$pp.Substring(9)] = $true } } catch { $script:pipeSet = $null } }
-      if ($script:pipeSet -and -not $script:pipeSet.ContainsKey($pn) -and $state -ne 'closed') { $state = 'dead'; $procAlive = $false }
+      if ($script:pipeSet -and -not $script:pipeSet.ContainsKey($pn) -and $state -ne 'closed') { $state = 'dead'; $procAlive = $false; $why += '視窗的通訊管道已消失 → 沒心跳' }
       elseif ($script:pipeSet -and $script:pipeSet.ContainsKey($pn)) { $procAlive = $true }
     }
-    if ($state -ne 'closed' -and $state -ne 'dead' -and $age -gt $DEAD_AFTER -and -not $procAlive) { $state = 'dead' }
+    if ($state -ne 'closed' -and $state -ne 'dead' -and $age -gt $DEAD_AFTER -and -not $procAlive) { $state = 'dead'; $why += "心跳 $(Clock $upd) 後超過 $DEAD_AFTER 秒且找不到程序 → 沒心跳" }
     if ($state -eq 'closed' -and ($now - $stateAt) -gt 7200) { continue }
     if ($state -eq 'dead' -and $age -gt 3 * 86400) { continue }
     $lim = $null
     if ($state -ne 'closed' -and $state -ne 'dead' -and $se.transcript) { $lim = TranscriptLimit ($se.transcript -replace '\\\\', '\'); if ($lim -and (-not $lim.at -or ($now - $lim.at) -gt 6 * 3600)) { $lim = $null } }
-    if ($lim) { $state = 'idle'; $notifT = ''; $stateAt = $lim.at }
+    if ($lim) { $state = 'idle'; $notifT = ''; $stateAt = $lim.at; $why += "對話紀錄 $(Clock $lim.at) 最後一筆是額度被拒 → 上限停下" }
     $cost = 0.0; if ($u.cost_usd) { $cost = [double]$u.cost_usd }
     $ctx = 0; if ($u.ctx_pct) { $ctx = [int]$u.ctx_pct }
     # level / waitType / aging / unread ----
@@ -201,7 +203,7 @@ function LoadSessions {
     $waitText = $msgText; if (-not $waitText -or $waitText -like 'Claude is waiting*') { $waitText = $lastText }
     if ($lim) { $waitText = "⛔ 因帳號上限被拒,已停下:$($lim.text)" }
     $waitType = ''   # perm | decide | external | ''
-    $dueText = ''; $dueAt = 0; $extKind = ''
+    $dueText = ''; $dueAt = 0; $extKind = ''; $plugWhy = ''
     if ($state -in 'waiting', 'idle') {
       if ($notifT -eq 'permission_prompt') { $waitType = 'perm' }
       elseif ($waitText -match '^\s*(⏳|\[⏳\])') {   # ⏳ convention — waiting for time / others, NOT for the user
@@ -220,10 +222,12 @@ function LoadSessions {
             $c = $r.value; if (-not ($c -is [hashtable]) -or -not $c.waitType) { continue }
             $waitType = [string]$c.waitType; if ($c.extKind) { $extKind = [string]$c.extKind } elseif ($waitType -eq 'external') { $extKind = 'external' }
             if ($c.dueAt) { $dueAt = [long]$c.dueAt }; if ($c.dueText) { $dueText = [string]$c.dueText }
+            $plugWhy = $(if ($c.why) { [string]$c.why } else { "插件 $($r.name) 判為 $waitType" })
             break
           }
         }
       }
+      $why += $(if ($plugWhy) { $plugWhy } else { switch ($waitType) { 'perm' { '通知類型是權限詢問 → 等權限' } 'external' { '訊息開頭 ⏳ → 等時間 / 等外部' } default { '停下等回覆,訊息沒有 ⏳ 標記 → 需你決定' } } })
     }
     $level = 'blue'
     if ($state -eq 'dead' -or $waitType -eq 'perm' -or $ctx -ge 85 -or $lim) { $level = 'red' } elseif ($state -in 'waiting', 'idle' -and $waitType -ne 'external') { $level = 'yellow' }
@@ -244,6 +248,7 @@ function LoadSessions {
       started = $startedAt; events = $events; actSrc = $actSrc  # 'cpu' when the state came from process-tree activity, not a hook
       level = $level; waitType = $waitType; waitMin = $waitMin; ageBucket = $ageBucket; unread = $unread; seenAt = $seenAt; lastNew = $lastNew; waitText = $waitText; dueAt = $dueAt; dueText = $dueText; extKind = $extKind   # + ⏳ 等時間 / 🔁 等 MCP
       notes = $(if ([IO.File]::Exists("$LIVE\$sid.note")) { @(ReadLinesShared "$LIVE\$sid.note" | Where-Object { $_ }) } else { @() })   # panel -> window notes, delivered by UserPromptSubmit hook
+      why = ($why -join "`n→ ")   # 判斷依據 (card / row tooltip)
       watcher = $(if ([IO.File]::Exists("$LIVE\$sid.watcher")) { $w = ReadKv "$LIVE\$sid.watcher"; if ($w.status -eq 'watching' -and ($now - ($w.beat -as [long])) -lt 120) { 'live' } else { [string]$w.status } } else { '' })   # 'live' = butler-note-watcher.exe pushes notes in at once
     }
   }
