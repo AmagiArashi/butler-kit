@@ -6,6 +6,7 @@
 
 > 🧩 **個人 / 領域規則掛勾**:`{PM}\personal\RULES.md` 若存在,開機時讀一次;其中標明「開窗前」「收報時」「結窗前」「push 前」的規則,在對應步驟照做。
 > 個人規則**只能加嚴,不能放寬**本檔的授權鐵則。`personal\` 不進 git(見 `personal.example\README.md`)。
+> 🧱 **框架 vs 個人**:`core\`、`addons\`、`docs\`、`setup.ps1`、本檔等 = 框架,**kit 更新會換掉**(zip 安裝覆蓋、git 安裝遇到改動就停)。`personal\`(含 `personal\plugins\`)、`coordination\`、`tasks\`、`reports\`、`tmp\`、任務看板 = 個人與執行資料,更新不動。user 要長期保留的個人化(排版、按鈕、判斷規則)一律做成 `personal\` 設定或插件,不要改框架檔。詳見 `docs\how-to\update.md`。
 
 ## 邊界(鐵則)
 - 只修改 `{PM}` 內檔案 + memory 目錄。**不動任何專案 repo 內容**(讀可以)。

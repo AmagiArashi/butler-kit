@@ -7,6 +7,22 @@
 
 **大約需要**:2 分鐘
 
+## 更新會動到什麼、不會動到什麼
+
+butler-kit 的檔案分兩類。**更新只換「框架」;你的個人資料一律不動。**
+
+| 類別 | 位置 | 更新時 |
+|---|---|---|
+| 框架 | `core\`、`addons\`、`docs\`、`setup.ps1`、`CLAUDE.md`、`README.md`、`VERSION`、`CHANGELOG.md` 等 zip 裡有的檔 | **換成新版**。zip 安裝:舊檔先備份到 `tmp\update-backup\v<舊版>-<時間>\` 再覆蓋。git 安裝:有改過的核心檔就停下不更新 |
+| 個人設定 | `personal\`(`butler.cfg`、`RULES.md`、`projects.csv`、`personal\plugins\` 插件…) | 不動 |
+| 執行資料 | `coordination\`(各種開關 `*.cfg`、帳號、狀態)、`tasks\`、`reports\`、`tmp\`、`logs_drop\`、任務看板(`TASK_BOARD.md` 等) | 不動 |
+| 安裝產物 | `.claude\`(skills、hook 設定)、`*.exe` | 由 setup 重新產生 |
+
+**想長期保留的個人化(排版、按鈕、狀態判斷、Slack 指令…)要放 `personal\` 或插件**(寫法見 [插件](../reference/plugins.md)),不要直接改框架檔:zip 安裝更新後會被蓋掉,git 安裝則會卡住更新。
+
+控制台目前不記住視窗大小、位置與欄寬;拖拉調整只在這次開著時有效。
+
+
 ## 在控制台按「更新」(建議)
 1. 在「管家控制台」上方,點「🆕 新版」。
    **做到了**:跳出「butler-kit 新版」小視窗,寫著目前版本和最新版本。
