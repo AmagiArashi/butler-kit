@@ -1,6 +1,6 @@
 # 版本紀錄
 
-## 未發佈
+## v0.1.7(2026-12-01)
 
 ### 新增
 - **客製化又能一直更新**:新說明 `docs\how-to\customize.md`(想改什麼 → 放哪裡、插件做不到時怎麼辦);`core\tools\butler-plugin-new.ps1 -Name <名稱>` 一行產生插件骨架。
