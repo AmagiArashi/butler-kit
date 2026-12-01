@@ -42,7 +42,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 | 開一個工作窗 | [開一個工作窗](docs/how-to/open-worker.md) |
 | 加帳號 / 自動換帳號 | [新增帳號](docs/how-to/add-account.md)、[帳號自動接力](docs/how-to/auto-switch.md) |
 | 桌面角色 / Slack / Codex / Gemini | [mascot](docs/how-to/addon-mascot.md)、[slack](docs/how-to/addon-slack.md)、[codex](docs/how-to/addon-codex.md)、[gemini](docs/how-to/addon-gemini.md) |
-| 更新 / 移除 | [更新](docs/how-to/update.md)、[移除](docs/how-to/uninstall.md) |
+| 更新 / 移除 | [更新](docs/how-to/update.md)、[客製化又能一直更新](docs/how-to/customize.md)、[移除](docs/how-to/uninstall.md) |
 | 查參數、設定、指令、檔案 | [setup 參數](docs/reference/setup-options.md)、[設定值](docs/reference/settings.md)、[指令](docs/reference/commands.md)、[檔案](docs/reference/files.md) |
 | 了解原理 | [運作方式](docs/explanation/how-it-works.md) |
 | 資安風險與注意事項 | [資安](docs/explanation/security.md) |
