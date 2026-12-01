@@ -182,8 +182,10 @@ function LoadSessions {
     if ($cc -and $cc.at -ge ($stateAt - 2)) {
       $why += "Claude 狀態檔 $(Clock $cc.at) = $($cc.status)$(if ($cc.waitingFor) { "($($cc.waitingFor))" })"
       switch -Regex ([string]$cc.status) {
-        '^(working|shell|busy|running|tool)' { $state = 'busy'; $notifT = ''; $stateAt = $cc.at }
-        '^idle'                               { if ($state -ne 'waiting' -or $cc.at -gt $stateAt) { $state = 'idle'; $notifT = ''; $stateAt = $cc.at } }
+        # 'shell' is NOT busy: Claude Code 2.1.33x writes (idle && a background shell task alive) ? 'shell' : status,
+        # i.e. the window waits for the user while a Monitor / run_in_background command keeps running.
+        '^(working|busy|running|tool)'       { $state = 'busy'; $notifT = ''; $stateAt = $cc.at }
+        '^(idle|shell)'                       { if ($state -ne 'waiting' -or $cc.at -gt $stateAt) { $state = 'idle'; $notifT = ''; $stateAt = $cc.at } }
         '^(waiting|requires_action)'          { $state = 'waiting'; $stateAt = $cc.at; if ([string]$cc.waitingFor -match 'permission') { $notifT = 'permission_prompt' } elseif (-not $notifT) { $notifT = 'idle_prompt' } }
       }
     }

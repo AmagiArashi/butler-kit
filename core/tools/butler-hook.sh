@@ -73,7 +73,11 @@ SessionStart)
   # sock=: the window's messaging pipe; the panel treats "pipe gone" as window dead (claude start-time matching
   # could not tell from, opened the same minute)
   printf 'cwd=%s\nstarted_at=%s\ntranscript=%s\nsource=%s\npermission_mode=%s\nsock=%s\n' "$CWD" "$STARTED" "$TR" "$SRC" "$PMODE" "$CLAUDE_CODE_MESSAGING_SOCKET" > "$LIVE/$SID.session"
-  setstate busy
+  # Claude Code 2.1.33x compacts IDLE windows on its own ("Compacted while idle"): SessionStart source=compact with
+  # no turn and no Stop after it, so a busy written here would stick. A compact never changes whether the window
+  # works (mid-turn auto-compact is already busy; manual /compact went through UserPromptSubmit): keep the state,
+  # only a window with no state file yet gets busy.
+  [[ $SRC == compact && -f $LIVE/$SID.state ]] || setstate busy
   ensure_watcher
   if [[ $SRC == compact || $SRC == resume ]]; then
     echo "[PM live] 本窗剛經過 ${SRC}。開工前先做三件:1) 讀 ${PMW}/coordination/status/<本窗 T 號>.status.md 最後 10 行與其中 HANDOVER 段;2) 列出 ${PMW}/coordination/replies/ 內與本 T 號相關的 reply,逐則對帳「指派給本窗的動作」已做/未做;3) 才接續原工作。此提示不構成任何 push、gitlink bump、刪檔或對外動作的授權。"

@@ -162,15 +162,15 @@ function Check-Delivered {
     if ($p.stage -eq 'delivered') {
       # 視窗開始處理:Claude Code 狀態變忙碌,或對話紀錄在送達後有新寫入
       $busy = $false; $cc = CC-Status $p.sid
-      if ($cc -and $cc.at -ge ($p.dAt - 2) -and $cc.status -match '^(busy|working|running|tool|shell)') { $busy = $true }
+      if ($cc -and $cc.at -ge ($p.dAt - 2) -and $cc.status -match '^(busy|working|running|tool)') { $busy = $true }   # 'shell' = idle with a background shell alive, not busy
       if (-not $busy) { try { $se = @{}; foreach ($l in [IO.File]::ReadAllLines("$LIVE\$($p.sid).session", $U8)) { $k = $l.IndexOf('='); if ($k -gt 0) { $se[$l.Substring(0, $k)] = $l.Substring($k + 1) } }; $tp = ([string]$se.transcript) -replace '\\\\', '\'; if ($tp -and [IO.File]::Exists($tp) -and ([DateTimeOffset][IO.File]::GetLastWriteTimeUtc($tp)).ToUnixTimeSeconds() -gt ($p.dAt + 3)) { $busy = $true } } catch {} }
-      if (-not $busy -and $cc -and $cc.status -match '^(idle|waiting|requires_action)' -and $cc.at -gt ($p.dAt + 2)) { $busy = $true }   # whole turn happened between two checks
+      if (-not $busy -and $cc -and $cc.status -match '^(idle|shell|waiting|requires_action)' -and $cc.at -gt ($p.dAt + 2)) { $busy = $true }   # whole turn happened between two checks
       if ($busy) { [void](Api 'reactions.remove' @{ channel = $p.ch; timestamp = $p.ts; name = 'eyes' }); React $p 'white_check_mark'; $p.stage = 'working'; $p.wAt = $now; $changed = $true; Write-Log "working -> $($p.task)" }
     }
     if ($p.stage -eq 'working') {
       # 視窗這一回合結束(又停下來等):把它最後的回覆貼回你的訊息底下
       $cc = CC-Status $p.sid; $st = Live-State $p.sid; $doneAt = 0
-      if ($cc -and $cc.status -match '^(idle|waiting|requires_action)' -and $cc.at -gt ($p.dAt + 2)) { $doneAt = $cc.at }   # vs delivery time: a short turn can go busy->idle within one check
+      if ($cc -and $cc.status -match '^(idle|shell|waiting|requires_action)' -and $cc.at -gt ($p.dAt + 2)) { $doneAt = $cc.at }   # vs delivery time: a short turn can go busy->idle within one check
       elseif ($st.state -in 'idle', 'waiting' -and [long]$st.state_at -gt ($p.dAt + 2)) { $doneAt = [long]$st.state_at }
       if ($doneAt -and ($now - $doneAt) -ge 3) {
         $msg = Last-Reply $p.sid
