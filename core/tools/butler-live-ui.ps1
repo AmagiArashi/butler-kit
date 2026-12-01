@@ -1577,7 +1577,8 @@ try {
   $kvT.Text = $(if ($kv) { "v$kv" } else { '' }) + (($packs | Where-Object { $_.version } | ForEach-Object { " + $($_.name) $($_.version)" }) -join '')
   $tip = "butler-kit $(if ($kv) { "v$kv" } else { '(沒有 VERSION 檔)' })"
   if ($packs.Count) { $tip += "`n插件:" + (($packs | ForEach-Object { "`n  $($_.name) $(if ($_.version) { $_.version } else { '(沒有 VERSION 檔)' }) · $($_.plugins -join '、') · $($_.dir)" }) -join '') }
-  $kvT.ToolTip = $tip
+  $kvT.ToolTip = $tip + "`n點一下:立刻檢查有沒有新版"; $kvT.Text += '  ↻ 檢查更新'; $kvT.Cursor = [Windows.Input.Cursors]::Hand
+  $kvT.Add_MouseLeftButtonUp({ CheckUpdateNow })
 } catch {}
 # A2: reminder pass on every new model — red = toast once + flash once per event key; yellow = toast once per wait start; overlay = 等你 count
 function AlertPass($m) {
@@ -1668,8 +1669,75 @@ function UpdateTick {
   $j = $null; try { if ([IO.File]::Exists($UPDF)) { $j = [IO.File]::ReadAllText($UPDF, $U8) | ConvertFrom-Json } } catch {}
   $old = $(if ($script:Upd) { "$($script:Upd.latest)|$($script:Upd.newer)" } else { '' }); $script:Upd = $j
   if ($j -and "$($j.latest)|$($j.newer)" -ne $old) { ForceRender }
-  $stale = (-not $j) -or (($n - [long]$j.checkedAt) -gt 86400) -or ([string]$j.current -ne (KitVersion))
+  # manual check (version label / 「檢查更新」): poll every 2 s until the json is newer than when the button was pressed
+  if ($script:UpdManual) { $script:UpdLookAt = $n + 2; UpdManualTick $j $n; return }
+  if ($script:ToGitRunning) { $script:UpdLookAt = $n + 2; ToGitTick; return }
+  # a fresh console start re-checks when the last answer is over an hour old (a new release should not wait a day)
+  $boot = -not $script:UpdBootDone; $script:UpdBootDone = $true
+  $stale = (-not $j) -or (($n - [long]$j.checkedAt) -gt 86400) -or ([string]$j.current -ne (KitVersion)) -or ($boot -and ($n - [long]$j.checkedAt) -gt 3600)
   if ($stale -and ($n - $script:UpdSpawnAt) -gt 21600) { $script:UpdSpawnAt = $n; Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-update-check.ps1" }
+}
+function CheckUpdateNow {
+  if ($BUTLER.update_check -eq 'off') { Flash '檢查新版已關閉(personal\butler.cfg 的 update_check=off)。' $true; return }
+  if ($script:UpdManual) { Flash '正在檢查新版…'; return }
+  $prev = 0L; try { if ([IO.File]::Exists($UPDF)) { $prev = [long](([IO.File]::ReadAllText($UPDF, $U8) | ConvertFrom-Json).checkedAt) } } catch {}
+  $script:UpdManual = @{ at = (NowEpoch); prev = $prev }; $script:UpdSpawnAt = NowEpoch; $script:UpdLookAt = 0
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-update-check.ps1"
+  Flash '正在檢查新版…'
+}
+function UpdManualTick($j, $n) {
+  $m = $script:UpdManual
+  if ($j -and [long]$j.checkedAt -gt $m.prev) {
+    $script:UpdManual = $null; $script:Upd = $j; ForceRender
+    if ($j.error) { Flash "檢查新版失敗:$($j.error)" $true; return }
+    if ($j.newer) { UpdatePopup } else { UpToDatePopup $j }
+    return
+  }
+  if ($n - $m.at -gt 60) { $script:UpdManual = $null; Flash '檢查新版沒有回應(60 秒);請確認網路後再試。' $true }
+}
+function UpToDatePopup($j) {
+  $pp = Popup 'butler-kit 已是最新版' 520; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB "目前 v$($j.current),剛剛查過,沒有更新的版本。" 14 $C.fg $true))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  if ($j.source -ne 'git' -and $BUTLER.update_install -ne 'off') { [void]$row.Children.Add((Btn '改用 git 更新…' { $p.Close(); ToGitConfirm }.GetNewClosure() $false 12)) }
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+# zip install -> git install in place (core\tools\butler-to-git.ps1). Explained first; runs hidden; result in coordination\live\to-git.json
+$TOGITF = "$LIVE\to-git.json"; $script:ToGitRunning = $false; $script:ToGitAt = 0
+function ToGitConfirm {
+  $pp = Popup '改用 git 更新' 600; $p = $pp.win; $root = $pp.root
+  foreach ($l in @(
+      '把這份 zip 安裝接上 GitHub 上同一版的紀錄,之後按「更新」改用 git 拉新版。',
+      '· 資料夾裡的檔案一個都不會改;personal\、任務資料、帳號照舊不動。',
+      '· 接好後會列出和這一版不同的框架檔(= 你自己改過的)。git 更新遇到它們會先停下,不會像 zip 更新那樣直接蓋掉。',
+      '· 需要 Git for Windows 與網路。失敗會自動還原成原本的 zip 安裝。')) { [void]$root.Children.Add((M (TB $l 13 $C.fg) 0 4 0 0)) }
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  [void]$row.Children.Add((Btn '取消' { $p.Close() }.GetNewClosure() $false 12))
+  [void]$row.Children.Add((Btn '開始轉換' { $p.Close(); StartToGit }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function StartToGit {
+  if ($script:ToGitRunning) { Flash '正在轉換…'; return }
+  try { if ([IO.File]::Exists($TOGITF)) { [IO.File]::Delete($TOGITF) } } catch {}
+  $script:ToGitRunning = $true; $script:ToGitAt = NowEpoch; $script:UpdLookAt = 0
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-to-git.ps1"
+  Flash '正在改成 git 更新…(在背景跑,完成會跳出結果)'
+}
+function ToGitTick {
+  $j = $null; try { if ([IO.File]::Exists($TOGITF)) { $j = [IO.File]::ReadAllText($TOGITF, $U8) | ConvertFrom-Json } } catch {}
+  if (-not $j -or $j.state -eq 'running') { if ((NowEpoch) - $script:ToGitAt -gt 180) { $script:ToGitRunning = $false; Flash '改用 git 更新沒有回應(3 分鐘);請稍後再試。' $true }; return }
+  $script:ToGitRunning = $false
+  $pp = Popup $(if ($j.state -eq 'ok') { '已改成 git 更新' } else { '沒有改成 git 更新' }) 620; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB ([string]$j.message) 13.5 $(if ($j.state -eq 'ok') { $C.fg } else { $C.crit }) $true))
+  $ch = @($j.changed); if ($ch.Count) {
+    $sv = New-Object Windows.Controls.ScrollViewer; $sv.MaxHeight = 220; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Margin = [Windows.Thickness]::new(0, 8, 0, 0)
+    $sv.Content = (TB ("和這一版不同的框架檔:`n" + ($ch -join "`n")) 12.5 $C.warn); [void]$root.Children.Add($sv)
+  }
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12)); [void]$root.Children.Add($row)
+  if ($j.state -eq 'ok') { $script:UpdSpawnAt = 0; $script:UpdLookAt = 0; try { Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-update-check.ps1" } catch {} }
+  [void]$p.ShowDialog()
 }
 function UpdatePopup {
   $u = $script:Upd; if (-not $u) { return }
@@ -1681,6 +1749,14 @@ function UpdatePopup {
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.MaxHeight = 260; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
     $sv.Content = (TB ([string]$u.notes) 12.5 $C.dim); [void]$root.Children.Add($sv)
   }
+  # zip install: framework files you edited would be overwritten (git installs stop instead) - say so before the button
+  if ($u.source -ne 'git') {
+    $mf = $null; try { $mf = (& "$PM\core\tools\butler-manifest.ps1" -Check) | ConvertFrom-Json } catch {}
+    if ($mf -and @($mf.changed).Count) {
+      $ch = @($mf.changed); $list = ($ch | Select-Object -First 8) -join '、'; if ($ch.Count -gt 8) { $list += " 等 $($ch.Count) 個" }
+      [void]$root.Children.Add((M (TB "⚠ 你改過 $($ch.Count) 個框架檔:$list。zip 更新會換成新版(舊檔先備份到 tmp\update-backup\)。想保留:改做成插件(docs\how-to\customize.md),或先按「改用 git 更新…」,之後更新遇到改過的檔會停下、不會蓋掉。" 12.5 $C.warn) 0 10 0 0))
+    }
+  }
   $can = ($BUTLER.update_install -ne 'off')
   if ($can) {
     $what = $(if ($u.source -eq 'git') { '按「更新」會:確認核心檔沒有被改過 → git pull --ff-only → 重新安裝 → 健檢。' } else { '按「更新」會:從版本頁下載 zip → 核對 SHA256 與版本號 → 備份會被覆蓋的舊檔到 tmp\update-backup\ → 放入新檔 → 重新安裝 → 健檢。' })
@@ -1690,6 +1766,7 @@ function UpdatePopup {
   $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
   $url = [string]$u.url
   if ($url -match '^https://github\.com/') { [void]$row.Children.Add((Btn '看版本說明頁' { Start-Process $url }.GetNewClosure() $false 12)) }
+  if ($u.source -ne 'git' -and $BUTLER.update_install -ne 'off') { [void]$row.Children.Add((Btn '改用 git 更新…' { $p.Close(); ToGitConfirm }.GetNewClosure() $false 12)) }
   [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12))
   if ($can) {
     $busy = $script:UpdRunning
