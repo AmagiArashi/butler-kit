@@ -190,7 +190,45 @@ function Listen-Ensure {
   try { if ([IO.File]::Exists($script:ListenPid)) { $lp = [int](([IO.File]::ReadAllText($script:ListenPid)).Trim()); if ($lp -and (Get-Process -Id $lp -ErrorAction SilentlyContinue)) { $alive = $true } } } catch {}
   if (-not $alive) { try { Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PM\addons\slack\butler-slack-listen.ps1`"") -WindowStyle Hidden | Out-Null; Slack-Log 'listener started' } catch { Slack-Log "listener spawn failed: $($_.Exception.Message)" } }
 }
+# ---- delivery results (butler-slack.ps1 appends one JSON line per send to tmp\butler-slack-result.jsonl) ----
+# Shows whether Slack accepted the last message, retries a failed one once after 2 minutes, and turns a final failure
+# into a red console message (which also lands in the console's error list). "accepted" = Slack API ok, not "read on phone".
+$script:SlackResF = "$PM\tmp\butler-slack-result.jsonl"; $script:SlackResPos = -1L
+$script:SlackLastOk = 0; $script:SlackLastFail = $null; $script:SlackRetryQ = New-Object System.Collections.ArrayList
+function Slack-ResultTick {
+  $f = $script:SlackResF; if (-not [IO.File]::Exists($f)) { return }
+  $len = ([IO.FileInfo]$f).Length
+  if ($script:SlackResPos -lt 0 -or $len -lt $script:SlackResPos) { $script:SlackResPos = $len; return }   # console start / file reset: only new lines count
+  if ($len -gt $script:SlackResPos) {
+    $fs = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite'); try { [void]$fs.Seek($script:SlackResPos, 'Begin'); $buf = New-Object byte[] ($len - $script:SlackResPos); $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+    $script:SlackResPos = $len
+    foreach ($ln in ($U8.GetString($buf, 0, $n) -split "`n")) {
+      if (-not $ln.Trim()) { continue }; $r = $null; try { $r = $ln | ConvertFrom-Json } catch { continue }
+      if ($r.dry) { continue }
+      if ($r.ok) { $script:SlackLastOk = [long]$r.at; $script:SlackLastFail = $null; continue }
+      $script:SlackLastFail = $r
+      if ($r.retry) { [void]$script:SlackRetryQ.Add(@{ at = (NowEpoch) + 120; file = [string]$r.retry; why = [string]$r.why; task = [string]$r.task }) }
+      else { Flash "推手機沒送到$(if ($r.retried) { '(重試也失敗)' }):$($r.err)$(if ($r.task) { " · $($r.task)" })" $true }
+    }
+    Slack-UiRefresh
+  }
+  foreach ($q in @($script:SlackRetryQ)) {
+    if ((NowEpoch) -lt $q.at) { continue }
+    [void]$script:SlackRetryQ.Remove($q)
+    if (-not [IO.File]::Exists($q.file)) { continue }
+    $al = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PM\addons\slack\butler-slack.ps1`"", '-TextFile', "`"$($q.file)`"", '-Why', $q.why, '-Retry')
+    if ($q.task) { $al += @('-Task', $q.task) }
+    try { Start-Process powershell -ArgumentList $al -WindowStyle Hidden | Out-Null; Slack-Log "retry once: $($q.why) $($q.task)" } catch {}
+  }
+}
+function Slack-DeliveryText {
+  if ($script:SlackLastFail) { return " · ⚠ 沒送到$(if ($script:SlackRetryQ.Count) { ',2 分後重試' })" }
+  if ($script:SlackLastOk) { return " · $([DateTimeOffset]::FromUnixTimeSeconds($script:SlackLastOk).ToLocalTime().ToString('HH:mm')) 已送出" }
+  return ''
+}
+
 function SlackPass($m) {
+  try { Slack-ResultTick } catch {}
   try { Listen-Ensure } catch {}
   try { if ($script:ListenBtn -and $script:ListenBtn.Child.Text -ne (Listen-BtnText)) { $script:ListenBtn.Child.Text = (Listen-BtnText) } } catch {}
   try { if ($script:ApproveBtn -and $script:ApproveBtn.Child.Text -ne (Approve-BtnText)) { $script:ApproveBtn.Child.Text = (Approve-BtnText) } } catch {}   # turned off from Slack
@@ -243,7 +281,7 @@ function SlackPass($m) {
 
 function Slack-BtnText {
   if (-not (Slack-PushOn)) { return '📱 推手機:關' }
-  if (Slack-Live) { return '📱 推手機:開' } else { return '📱 推手機:開(試跑)' }
+  if (Slack-Live) { return "📱 推手機:開$(Slack-DeliveryText)" } else { return '📱 推手機:開(試跑)' }
 }
 
 function Slack-UiRefresh {

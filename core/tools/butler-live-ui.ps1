@@ -91,7 +91,8 @@ function Btn($text, $click, $primary = $false, $size = 11) {
   $b.Add_MouseLeftButtonUp({ param($sender, $e) $e.Handled = $true; try { & $click } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure()); return $b
 }
 function Flash($text, $bad = $false) { $script:flash = $text; $script:flashAt = Get-Date; $script:flashBad = $bad
-  if ($bad) { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) msg: $text`r`n", $U8) } catch {} }   # red messages vanish after 40 s; keep them for later checks
+  if ($bad) { try { EvAdd 'err' $text } catch {} }   # red messages vanish after 40 s: keep them in the event list and the log
+  if ($bad) { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) msg: $text`r`n", $U8) } catch {} }
   if ($Msg) { $Msg.Text = $text; $Msg.Foreground = (Br $(if ($bad) { $C.crit } else { $C.ok })) } }
 
 # ---- the three actions ----
@@ -208,7 +209,7 @@ function RenderMini {
   $outer = VStack
   $row1 = HStack
   $tt = HStack; [void]$tt.Children.Add((TB "$($MgrName)控制台" 12 $C.dim $true)); if ($m.unreadCount) { $d = Dot $C.crit; $d.Width = 7; $d.Height = 7; $d.Margin = [Windows.Thickness]::new(3, 0, 0, 6); $d.VerticalAlignment = 'Top'; [void]$tt.Children.Add($d) }; $tt.Margin = [Windows.Thickness]::new(0, 0, 12, 0); [void]$row1.Children.Add($tt)
-  [void]$row1.Children.Add((MiniChip $m.wait.Count '等你' $(if ($m.wait.Count) { $C.warn } else { $C.fg })))
+  [void]$row1.Children.Add((MiniChip $m.wait.Count $(if (@($m.wait | Where-Object { $_.task -eq $MgrName }).Count) { "等你(含$($MgrName))" } else { '等你' }) $(if ($m.wait.Count) { $C.warn } else { $C.fg })))
   [void]$row1.Children.Add((MiniChip $(if ($m.perm) { "!$($m.perm)" } else { '0' }) '權限' $(if ($m.perm) { $C.crit } else { $C.fg })))
   [void]$row1.Children.Add((MiniChip $(if ($m.hi.Count) { "!$($m.hi.Count)" } else { '0' }) 'ctx 紅' $(if ($m.hi.Count) { $C.crit } else { $C.fg })))
   [void]$row1.Children.Add((MiniChip $m.pendOpen '待拍板' $C.fg))
@@ -633,6 +634,39 @@ function MaintWindow {
 }
 function OpenManager { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-manager.ps1" -WindowStyle Hidden; Flash '已呼叫 butler-manager.ps1' }
 # fixed manager row at the top of the rail; never docked; 📌 pins it topmost
+# ---- 開始使用 card: first run only. Three steps, each checked from files (no guessing): manager window alive /
+# /boot done (coordination\manager-peer.txt exists) / a first task spec exists (tasks\T-*.md). Gone once all three are
+# done, or after 「不再顯示」 (coordination\live\start-card.cfg hide=1).
+$script:StartCardF = "$LIVE\start-card.cfg"
+function StartSteps($model) {
+  $tasks = $false; try { $tasks = [IO.Directory]::Exists("$PM\tasks") -and @([IO.Directory]::GetFiles("$PM\tasks", 'T-*.md')).Count -gt 0 } catch {}
+  return @(
+    @{ done = [bool]$model.mgr; text = "打開$($MgrName)窗"; btns = @(, @("開$($MgrName)", { OpenManager })) }   # leading comma: a one-button list stays a list of pairs,
+    @{ done = [IO.File]::Exists("$PM\coordination\manager-peer.txt"); text = "在$($MgrName)分頁打 /boot 按 Enter"; btns = @(@('複製 /boot', { try { [Windows.Clipboard]::SetText('/boot'); Flash '已複製 /boot,到管家分頁貼上按 Enter。' } catch {} }), @("到$($MgrName)窗", { FocusTask $MgrName })) },
+    @{ done = $tasks; text = "請$($MgrName)開第一個工作窗"; btns = @(@('複製範例', { try { [Windows.Clipboard]::SetText("幫我開一個工作窗:<要做的事,一句話>。專案是 <專案資料夾名稱>。"); Flash "已複製範例,改好角括號裡的字,貼到$($MgrName)分頁。" } catch {} }), @('看說明', { Start-Process notepad.exe -ArgumentList ('"' + "$PM\docs\how-to\open-worker.md" + '"') })) }
+  )
+}
+function StartCard($model) {
+  try { if ([IO.File]::Exists($script:StartCardF) -and ([IO.File]::ReadAllText($script:StartCardF) -match 'hide\s*=\s*1')) { return $null } } catch {}
+  $steps = StartSteps $model; if (-not @($steps | Where-Object { -not $_.done }).Count) { return $null }
+  $b = Box $C.sur $C.ok 6 '12,8'; $b.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $b.Margin = [Windows.Thickness]::new(0, 0, 0, 10)
+  $v = VStack; [void]$v.Children.Add((TB "開始使用(3 步,做完會自己收起)" 14 $C.fg $true $false))
+  $i = 0; $first = $true
+  foreach ($s in $steps) {
+    $i++; $row = VStack; $row.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+    $mark = $(if ($s.done) { '✓' } else { "$i" })
+    [void]$row.Children.Add((TB "$mark  $($s.text)" 13 $(if ($s.done) { $C.dim } elseif ($first) { $C.fg } else { $C.dim }) (-not $s.done -and $first) $false))
+    if (-not $s.done -and $first) {   # buttons only on the next step to do
+      $bh = HStack; $bh.Margin = [Windows.Thickness]::new(12, 4, 0, 0)
+      foreach ($x in $s.btns) { $act = $x[1]; [void]$bh.Children.Add((Btn $x[0] { & $act }.GetNewClosure() $false 11)) }
+      [void]$row.Children.Add($bh); $first = $false
+    }
+    [void]$v.Children.Add($row)
+  }
+  $hide = Btn '不再顯示' { try { [IO.File]::WriteAllText($script:StartCardF, "hide=1`r`n", $U8) } catch {}; ForceRender }.GetNewClosure() $false 11
+  $hide.HorizontalAlignment = 'Right'; $hide.Margin = [Windows.Thickness]::new(0, 6, 0, 0); [void]$v.Children.Add($hide)
+  $b.Child = $v; return $b
+}
 function ManagerRow($mgr) {
   $box = Box $C.mgr $C.mgrL 5 '12,7'; $box.Margin = [Windows.Thickness]::new(0, 2, 0, 2); $box.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $box.BorderBrush = (Br (ProjectColor 'PM')); $box.Cursor = [Windows.Input.Cursors]::Hand
   $v = VStack; $h = HStack
@@ -1101,7 +1135,7 @@ function TrackUsage($m) {
     $d = [math]::Max(0.0, $h[$h.Count - 1][1] - $h[0][1]); $delta[$s.sid] = $d; $total += $d; if (($now - $h[0][0]) -gt $span) { $span = $now - $h[0][0] }
   }
   $sh = @{}; if ($span -ge 300 -and $total -gt 0.01) { foreach ($k in $delta.Keys) { $sh[$k] = [int][math]::Round(100 * $delta[$k] / $total) } }
-  $script:Share = $sh
+  $script:Share = $sh; $script:ShareSpan = $span
   $act = ActiveAcct; if ($act -and "$($m.rl5)" -ne '') {
     $p = [double]$m.rl5; $h = $script:RlHist
     if ($h.Count -and ($h[$h.Count - 1][2] -ne $act.key -or $p -lt ($h[$h.Count - 1][1] - 1))) { $h.Clear() }   # other account, or the window reset
@@ -1119,7 +1153,73 @@ function SpecialWins {
   return $script:SpWins
 }
 function SpecialTag($task) { $a = (SpecialWins)["$task"]; if ($a) { return "🔒特殊帳號 · " }; return '' }   # user show as 特殊帳號
-function ShareText($sid) { if ($script:Share -and $script:Share.ContainsKey($sid)) { return "近1小時用量佔 $($script:Share[$sid])%" }; return '用量佔比 —' }
+# ---- events: what happened while you were not looking ----
+# Each data refresh compares window states with the last refresh: a window that starts waiting for you, ends, or loses
+# its heartbeat becomes an event; every red message (Flash ... $true) becomes an error event. Errors stay listed (bottom bar
+# 「錯誤 N」) until you clear them, so a red message that vanished after 40 s is not lost. When the console has not been the
+# active window for $AwayMin minutes and something happened meanwhile, a 「你不在時」 band sits at the top of the list.
+$script:Ev = New-Object System.Collections.ArrayList; $script:EvPrev = @{}; $script:AwayFrom = 0; $script:AwayBand = $null; $AwayMin = 15
+function EvAdd($kind, $text) {
+  $now = NowEpoch
+  if ($kind -eq 'err') { foreach ($e in $script:Ev) { if ($e.kind -eq 'err' -and -not $e.cleared -and $e.text -eq $text -and ($now - $e.last) -lt 600) { $e.last = $now; $e.n++; return } } }
+  [void]$script:Ev.Add(@{ at = $now; last = $now; kind = $kind; text = [string]$text; n = 1; cleared = $false })
+  while ($script:Ev.Count -gt 300) { $script:Ev.RemoveAt(0) }
+}
+function EvTrack($m) {
+  foreach ($s in $m.sessions) {
+    $k = [string]$s.sid; $st = [string]$s.state; $was = $script:EvPrev[$k]; $script:EvPrev[$k] = $st
+    if ($null -eq $was -or $was -eq $st) { continue }   # first sighting: no event
+    if ($st -eq 'waiting' -and $was -notin 'waiting', 'idle') { EvAdd 'wait' "$($s.task) 在等你$(if ($s.waitText) { ':' + ([string]$s.waitText).Substring(0, [math]::Min(40, ([string]$s.waitText).Length)) })" }
+    elseif ($st -eq 'closed') { EvAdd 'done' "$($s.task) 已結束" }
+    elseif ($st -eq 'dead' -and $was -ne 'closed') { EvAdd 'gone' "$($s.task) 沒心跳了" }
+  }
+}
+function EvErrOpen { return , @($script:Ev | Where-Object { $_.kind -eq 'err' -and -not $_.cleared }) }   # the comma keeps a one-item list a list (else .Count = the hashtable's key count)
+function EvSince($t) { return , @($script:Ev | Where-Object { $_.last -ge $t }) }
+function EvSig { "$((EvErrOpen).Count)|$(if ($script:AwayBand) { $script:AwayBand.from })" }
+function EvLine($e) { $ic = @{ wait = '⏳'; done = '✓'; gone = '⚠'; err = '✖' }[$e.kind]; "$((Get-Date '1970-01-01').AddSeconds($e.last).ToLocalTime().ToString('HH:mm')) $ic $($e.text)$(if ($e.n -gt 1) { "(×$($e.n))" })" }
+function EvPopup {
+  $pp = Popup '控制台事件(最近)' 620; $p = $pp.win; $root = $pp.root
+  $err = EvErrOpen
+  [void]$root.Children.Add((TB $(if ($err.Count) { "還沒處理的錯誤 $($err.Count) 個(紅字 40 秒就消失,這裡會留著):" } else { '沒有還沒處理的錯誤。' }) 13.5 $(if ($err.Count) { $C.crit } else { $C.fg }) $true))
+  foreach ($e in ($err | Select-Object -Last 12)) { [void]$root.Children.Add((M (TB (EvLine $e) 12.5 $C.fg) 0 4 0 0)) }
+  $rest = @($script:Ev | Where-Object { $_.kind -ne 'err' } | Select-Object -Last 15)
+  if ($rest.Count) { [void]$root.Children.Add((M (TB '其他事件:' 13 $C.dim $true) 0 12 0 0)); foreach ($e in $rest) { [void]$root.Children.Add((M (TB (EvLine $e) 12.5 $C.dim) 0 2 0 0)) } }
+  [void]$root.Children.Add((M (TB "完整紀錄在 tmp\butler-live-ui.log(紅字開頭 msg:)。" 12 $C.dim) 0 10 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  if ($err.Count) { [void]$row.Children.Add((Btn '錯誤都處理了,清掉' { foreach ($e in (EvErrOpen)) { $e.cleared = $true }; $p.Close(); ForceRender }.GetNewClosure() $false 12)) }
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function AwayBandUi {
+  $ab = $script:AwayBand; if (-not $ab) { return $null }
+  $ev = EvSince $ab.from; if (-not $ev.Count) { return $null }
+  $cnt = { param($k) @($ev | Where-Object { $_.kind -eq $k }).Count }
+  $mins = [int][math]::Round(($ab.to - $ab.from) / 60)
+  $b = Box $C.sur $C.info 6 '12,8'; $b.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $b.Margin = [Windows.Thickness]::new(0, 0, 0, 10)
+  $v = VStack
+  $parts = @(); foreach ($x in @(@('done', '做完'), @('wait', '新等你'), @('err', '出錯'), @('gone', '沒心跳'))) { $c = & $cnt $x[0]; if ($c) { $parts += "$($x[1]) $c" } }
+  [void]$v.Children.Add((TB "你不在的 $mins 分鐘:$($parts -join ' · ')" 14 $C.fg $true $false))
+  foreach ($e in ($ev | Select-Object -Last 6)) { [void]$v.Children.Add((M (TB (EvLine $e) 12.5 $(if ($e.kind -eq 'err') { $C.crit } else { $C.dim })) 0 2 0 0)) }
+  $row = HStack; $row.Margin = [Windows.Thickness]::new(-6, 6, 0, 0)
+  [void]$row.Children.Add((Btn '看全部' { EvPopup }.GetNewClosure() $false 11))
+  [void]$row.Children.Add((Btn '知道了' { $script:AwayBand = $null; ForceRender }.GetNewClosure() $true 11))
+  [void]$v.Children.Add($row); $b.Child = $v; return $b
+}
+# how many backlog items came in today: the lowest count seen today is the base (finished items lower it, new ones raise
+# the count above it). Kept in tmp\butler-backlog.json so a console restart keeps the day's base.
+$script:BlF = "$PM\tmp\butler-backlog.json"; $script:Bl = $null
+function BacklogNew($key, $count) {
+  $day = (Get-Date).ToString('yyyy-MM-dd')
+  if ($null -eq $script:Bl) { $script:Bl = @{ day = ''; base = @{} }; try { if ([IO.File]::Exists($script:BlF)) { $j = [IO.File]::ReadAllText($script:BlF, $U8) | ConvertFrom-Json; $script:Bl.day = [string]$j.day; foreach ($p in $j.base.PSObject.Properties) { $script:Bl.base[$p.Name] = [int]$p.Value } } } catch {} }
+  $dirty = $false
+  if ($script:Bl.day -ne $day) { $script:Bl.day = $day; $script:Bl.base = @{}; $dirty = $true }
+  if (-not $script:Bl.base.ContainsKey($key) -or $count -lt $script:Bl.base[$key]) { $script:Bl.base[$key] = $count; $dirty = $true }
+  if ($dirty) { try { [IO.File]::WriteAllText($script:BlF, (ConvertTo-Json @{ day = $script:Bl.day; base = $script:Bl.base } -Compress), $U8) } catch {} }
+  return [math]::Max(0, $count - $script:Bl.base[$key])
+}
+function ShareText($sid) {   # say how long the figure really covers: it starts when the console starts, up to one hour
+  if ($script:Share -and $script:Share.ContainsKey($sid)) { $mins = [int][math]::Min(60, [math]::Round([double]$script:ShareSpan / 60)); $w = $(if ($mins -ge 60) { '近1小時' } else { "近 $mins 分鐘" }); return "$w 用量佔 $($script:Share[$sid])%" }; return '用量佔比 —' }
 function EtaText($thr, $r5) {
   $h = $script:RlHist; if (-not $h -or $h.Count -lt 2) { return '' }
   $a = $h[0]; $b = $h[$h.Count - 1]; $dt = $b[0] - $a[0]; $dp = $b[1] - $a[1]; if ($dt -lt 300 -or $dp -le 0 -or $b[1] -ge $thr) { return '' }
@@ -1273,9 +1373,16 @@ function Render {
   $usageSegs += (SbSeg (TB '+ 帳號' 12 $C.dim $false $false) '新增一個可以切換的 Claude 帳號(另開視窗登入,不影響目前的登入)。' { AcctAddPopup })
   $usageSegs += @(QuotaCells $model)
   $toMgr = { if (Get-Command Stage-Dock -ErrorAction SilentlyContinue) { Stage-Dock $MgrName } else { FocusTask $MgrName }; UpdateStageLabels }
-  foreach ($p in @(@("待拍板 $($model.pendOpen)", $model.pendOpen, $false), @("可驗 $($model.valOpen)", $model.valOpen, $false), @("未收報告 $($model.inbox)", $model.inbox, $false), @("reply 未讀 $($model.unread.Count)", $model.unread.Count, $false), @("requests 未結 $($model.reqs)", $model.reqs, $false), @("對帳差異 $($model.regDiff)", $model.regDiff, $true))) {
+  # backlog (decisions / validations) is not "do it now": grey total plus how many came in today; only new ones are yellow
+  foreach ($bl in @(@('pend', '待拍板', [int]$model.pendOpen), @('val', '可驗', [int]$model.valOpen))) {
+    if (-not $bl[2]) { continue }
+    $nd = BacklogNew $bl[0] $bl[2]; $txt = "$($bl[1]) $($bl[2])" + $(if ($nd -gt 0) { "(今天 +$nd)" } else { '' })
+    [void]$Pills.Children.Add((SbSeg (TB $txt 12 $(if ($nd -gt 0) { $C.warn } else { $C.dim }) $false $false) "$($bl[1])的累積總數(不是今天一定要做完)。今天新增 $nd 件。點一下停靠$($MgrName)窗" $toMgr))
+  }
+  foreach ($p in @(@("未收報告 $($model.inbox)", $model.inbox, $false), @("reply 未確認讀取 $($model.unread.Count)", $model.unread.Count, $false), @("requests 未結 $($model.reqs)", $model.reqs, $false), @("對帳差異 $($model.regDiff)", $model.regDiff, $true))) {
     if ($p[1]) { $pc = $C.warn; if ($p[2]) { $pc = $C.crit }; [void]$Pills.Children.Add((SbSeg (TB $p[0] 12 $pc $false $false) "$($MgrName)負責的待辦;點一下停靠$($MgrName)窗" $toMgr)) }
   }
+  $eo = (EvErrOpen).Count; if ($eo) { [void]$Pills.Children.Add((SbSeg (TB "錯誤 $eo" 12 $C.crit $false $false) '控制台出過的錯誤(紅字 40 秒就消失,這裡留著直到你清掉);點一下看' { EvPopup })) }
   foreach ($r in (Invoke-ButlerHook $script:BPUi 'pills' @($model))) { foreach ($x in @($r.value)) { if ($x -is [Windows.UIElement]) { [void]$Pills.Children.Add($x) } } }   # plugin segments (build them with SbSeg)
   if ($model.pluginErr -and $model.pluginErr.Count -or $script:BPErr.Count) {
     $pe = @(); foreach ($k in @($model.pluginErr.Keys)) { $pe += "$k(資料層):$($model.pluginErr[$k])" }; foreach ($k in @($script:BPErr.Keys)) { $pe += "$k(控制台):$($script:BPErr[$k])" }
@@ -1287,6 +1394,8 @@ function Render {
   OccupyRow $model
   $Left.Children.Clear()
   [void]$Left.Children.Add((ManagerRow $model.mgr))
+  try { $abu = AwayBandUi; if ($abu) { [void]$Left.Children.Add($abu) } } catch {}   # 你不在時
+  try { $sc = StartCard $model; if ($sc) { [void]$Left.Children.Add($sc) } } catch {}   # 開始使用(first run)
   # A2: 立刻處理 band (red events across the board), only when there is something
   if ($model.redItems.Count) {
     $rb = Box '#2a1d1d' $C.crit 6 '14,8'; $rb.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $rb.Margin = [Windows.Thickness]::new(0, 0, 0, 10)
@@ -1320,7 +1429,8 @@ function Render {
   $tab = 'all'
   $Kpis.Children.Clear()
   $nextClick = { if (Get-Command Stage-Next -ErrorAction SilentlyContinue) { Stage-Next }; UpdateStageLabels }
-  [void]$Kpis.Children.Add((KpiC $model.wait.Count '等你' $(if ($model.wait.Count) { $C.warn } else { $C.dim }) $(if ($model.wait.Count) { $nextClick } else { $null }) "在等你的視窗(含$($MgrName));點一下停靠下一個"))
+  $mgrWait = @($model.wait | Where-Object { $_.task -eq $MgrName }).Count   # the header counts the manager, the list below does not: say so on the label
+  [void]$Kpis.Children.Add((KpiC $model.wait.Count $(if ($mgrWait) { "等你(含$($MgrName))" } else { '等你' }) $(if ($model.wait.Count) { $C.warn } else { $C.dim }) $(if ($model.wait.Count) { $nextClick } else { $null }) "在等你的視窗(含$($MgrName));點一下停靠下一個"))
   [void]$Kpis.Children.Add((KpiC $runAll.Count '執行中' $C.info $null '正在執行、不需要你的視窗'))
   if ($extRows.Count) { [void]$Kpis.Children.Add((KpiC $extRows.Count '等時間' $C.info $null '等時間或等外部,不是等你')) }
   foreach ($metric in @(@($model.perm, '等權限', @($model.wait | Where-Object { $_.waitType -eq 'perm' })), @($model.hi.Count, 'ctx 紅', @($model.hi)))) {
@@ -1379,19 +1489,22 @@ function Render {
   }
   $riskBody = VStack; $riskLines = @()
   foreach ($key in ($model.layers.Keys | Sort-Object)) { $riskLines += "${key}：$($model.layers[$key].Keys -join '、')（3 小時內）" }
-  foreach ($reply in ($model.unread | Sort-Object sec -Descending)) { $riskLines += "$($reply.task) · $($reply.file) · 未讀 $($reply.age)" }
+  foreach ($reply in ($model.unread | Sort-Object sec -Descending)) { $riskLines += "$($reply.task) · $($reply.file) · 未確認讀取 $($reply.age)" }
   foreach ($row in $model.mcpRows) { $riskLines += "$($row.task) · $($row.srv) · $($row.res) $($row.at) · $($row.detail)" }
-  if (-not $riskLines.Count) { $riskLines = @('目前沒有共用層動檔、reply 未讀或 MCP 呼叫紀錄。') }
+  if (-not $riskLines.Count) { $riskLines = @('目前沒有共用層動檔、未確認讀取的 reply 或 MCP 呼叫紀錄。') }
   [void]$riskBody.Children.Add((TB ($riskLines -join "`n") 12 $C.dim))
   if ($model.unread.Count) {
     $script:ReplyIndex = $script:ReplyIndex % $model.unread.Count; $reply = $model.unread[$script:ReplyIndex]; $task = $reply.task; $file = $reply.file
     [void]$riskBody.Children.Add((TB "操作回覆 $($script:ReplyIndex + 1)/$($model.unread.Count)：$task · $file" 12 $C.fg))
     $replyActions = Wrap
     [void]$replyActions.Children.Add((Btn '下一則 reply' { NextReply }.GetNewClosure()))
+    # the window read it some other way (or it was handled before a restart): record that, until the file changes again
+    $ackLine = "$file|$($reply.mtime)"
+    [void]$replyActions.Children.Add((Btn '已處理(對應窗看過了)' { try { [IO.File]::AppendAllText("$LIVE\reply-ack.txt", "$ackLine`r`n", $U8); Flash "已記下:$($ackLine.Split('|')[0]) 算已處理;檔案再改過才會重新提醒。" } catch { Flash "記不下來:$($_.Exception.Message)" $true } }.GetNewClosure()))
     [void]$riskBody.Children.Add($replyActions)   # 留言/交辦管家送達 buttons removed
   }
   $parallel = @($model.layers.Keys | Where-Object { $model.layers[$_].Count -ge 2 }).Count
-  $null = DetailSection 'risk' "協作風險 · 共用層並行 $parallel / reply 未讀 $($model.unread.Count)" $riskBody
+  $null = DetailSection 'risk' "協作風險 · 共用層並行 $parallel / reply 未確認讀取 $($model.unread.Count)" $riskBody
   $inboxBody = VStack
   [void]$inboxBody.Children.Add((TB "requests 未結（14 天內）$($model.reqs) · 待驗收 $($model.valOpen) · 待拍板 $($model.pendOpen)`nreports/inbox $($model.inbox) 份未收" 12 $C.dim))
   $inboxActions = Wrap
@@ -1533,7 +1646,7 @@ function UpdatePopup {
   $can = ($BUTLER.update_install -ne 'off')
   if ($can) {
     $what = $(if ($u.source -eq 'git') { '按「更新」會:確認核心檔沒有被改過 → git pull --ff-only → 重新安裝 → 健檢。' } else { '按「更新」會:從版本頁下載 zip → 核對 SHA256 與版本號 → 備份會被覆蓋的舊檔到 tmp\update-backup\ → 放入新檔 → 重新安裝 → 健檢。' })
-    [void]$root.Children.Add((M (TB "$what 你的 personal\、任務資料、帳號都不會動;任何一步失敗就不改,或自動還原。工作窗可以開著,更新完會問你要不要重開控制台。想手動更新:看 docs\how-to\update.md。" 12.5 $C.dim) 0 10 0 0))
+    [void]$root.Children.Add((M (TB "$what 你的 personal\、任務資料、帳號都不會動。下載或核對失敗:什麼都不改。重新安裝失敗:自動退回舊版,確認退回成功才會說成功。健檢發現的問題:列出來給你修,新版照樣留著。工作窗可以開著,更新完會問你要不要重開控制台。想手動更新:看 docs\how-to\update.md。" 12.5 $C.dim) 0 10 0 0))
   }
   [void]$root.Children.Add((M (TB '不會自己更新,一定要你按。不想再收到提醒:在 personal\butler.cfg 加一行 update_check=off。' 12 $C.dim) 0 10 0 0))
   $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
@@ -1565,10 +1678,22 @@ function UpdateRunTick {
   UpdateResultPopup $j
 }
 function UpdateResultPopup($j) {
-  $ok = ($j.state -eq 'ok')
-  $pp = Popup $(if ($ok) { 'butler-kit 更新完成' } elseif ($j.state -eq 'nothing') { 'butler-kit 已是最新版' } else { 'butler-kit 更新沒有完成' }) 580; $p = $pp.win; $root = $pp.root
-  [void]$root.Children.Add((TB ([string]$j.message) 13.5 $(if ($ok -or $j.state -eq 'nothing') { $C.fg } else { $C.crit }) $true))
-  if ($j.backup -and -not $ok) { [void]$root.Children.Add((M (TB "備份:$($j.backup)" 12 $C.dim) 0 8 0 0)) }
+  # four plain outcomes: updated / updated but needs fixing / went back (checked) / going back failed
+  $ok = ($j.state -in 'ok', 'warn')
+  $title = switch ($true) {
+    ($j.state -eq 'ok') { 'butler-kit 更新完成'; break }
+    ($j.state -eq 'warn') { 'butler-kit 已更新,但有地方要修'; break }
+    ($j.state -eq 'nothing') { 'butler-kit 已是最新版'; break }
+    ($j.outcome -eq 'rolledback') { 'butler-kit 更新失敗,已退回舊版'; break }
+    ($j.outcome -eq 'rollback_failed') { 'butler-kit 更新失敗,退回也失敗'; break }
+    default { 'butler-kit 沒有更新(什麼都沒改)' }
+  }
+  $pp = Popup $title 580; $p = $pp.win; $root = $pp.root
+  $col = $(if ($j.state -in 'ok', 'nothing') { $C.fg } elseif ($j.state -eq 'warn') { $C.warn } else { $C.crit })
+  [void]$root.Children.Add((TB ([string]$j.message) 13.5 $col $true))
+  if ($j.state -eq 'warn') { [void]$root.Children.Add((M (TB '新版已經裝好,不需要退回。上面列的項目修好前,相關功能可能不正常;可以把這個視窗的內容貼給管家請它處理。' 12.5 $C.dim) 0 8 0 0)) }
+  if ($j.outcome -eq 'rollback_failed') { [void]$root.Children.Add((M (TB '這是唯一需要馬上處理的情況:控制台和新開的窗可能不正常。照上面的修法做,或請管家看紀錄。' 12.5 $C.crit) 0 8 0 0)) }
+  if ($j.backup -and $j.state -ne 'ok') { [void]$root.Children.Add((M (TB "備份:$($j.backup)" 12 $C.dim) 0 8 0 0)) }
   [void]$root.Children.Add((M (TB "完整紀錄:$($j.log)" 12 $C.dim) 0 6 0 0))
   if ($ok) { [void]$root.Children.Add((M (TB "控制台要重開才會用新版。已開著的$($MgrName)窗與工作窗不用關;之後新開的窗就是新版。" 12.5 $C.dim) 0 10 0 0)) }
   $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
@@ -1592,7 +1717,7 @@ function Tick {
     if ($sh.Err) { Flash "背景更新錯誤:$($sh.Err)" $true }
     if ($sh.Seq -ne $script:RenderedSeq -and $sh.Model) {
       if (MouseHeld) { return }   # try again next second
-      $m = $sh.Model; try { TrackUsage $m } catch {}; $sig = RenderSig $m
+      $m = $sh.Model; try { TrackUsage $m } catch {}; try { EvTrack $m } catch {}; $sig = "$(RenderSig $m)|$(EvSig)"
       $script:Model = $m; $script:RenderedSeq = $sh.Seq
       try { CloseTick $m } catch { Flash "close: $($_.Exception.Message)" $true }
       if ($sig -ne $script:RenderedSig) { $script:RenderedSig = $sig; Render }
@@ -1630,6 +1755,8 @@ function HotkeyJump {
   } catch { Flash "hotkey: $($_.Exception.Message)" $true }
 }
 function StopWorker { Stop-ModelWorker $script:Worker; $script:Worker = $null }
+$win.Add_Deactivated({ $script:AwayFrom = NowEpoch })
+$win.Add_Activated({ $n = NowEpoch; if ($script:AwayFrom -and ($n - $script:AwayFrom) -ge $AwayMin * 60 -and (EvSince $script:AwayFrom).Count) { $script:AwayBand = @{ from = $script:AwayFrom; to = $n }; ForceRender }; $script:AwayFrom = 0 })
 $win.Add_Loaded({ try { Snapshot 'recovery' | Out-Null } catch {}; if (Get-Command Alert-Init -ErrorAction SilentlyContinue) { Alert-Init $win; try { [void](Alert-RegisterHotkey $win { HotkeyJump }) } catch {} }; try { if (Get-Command Mascot-Init -ErrorAction SilentlyContinue) { Mascot-Init } } catch { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) mascot init: $($_.Exception.Message)`n", $U8) } catch {} }; StartWorker; $timer.Start(); if ([IO.File]::Exists($MODEF) -and [IO.File]::ReadAllText($MODEF).Trim() -eq 'mini') { GoMini } })
 $win.Add_Closed({ $timer.Stop(); StopWorker; [void](Invoke-ButlerHook $script:BPUi 'close' @());if (Get-Command Mascot-Close -ErrorAction SilentlyContinue) { Mascot-Close }; try { $mini.Close() } catch {}; if ([IO.File]::Exists($PIDF)) { [IO.File]::Delete($PIDF) } })
 $app = New-Object Windows.Application; $app.ShutdownMode = 'OnMainWindowClose'; $app.MainWindow = $win

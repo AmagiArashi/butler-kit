@@ -40,4 +40,6 @@
 | `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
 | `mgr-wake.cfg` | 你(選填) | `enabled=off` 關掉「有新報告 / request 就叫醒管家」(預設開)。管家自己的背景監看已經提醒過的檔不會再叫 |
 | `manager-notified.txt` | 管家的背景監看 | 已提醒過的報告 / request 檔名,每個只提醒一次 |
+| `reply-ack.txt` | 控制台「已處理(對應窗看過了)」鈕 | 已確認處理的 reply(`檔名|修改時間`);檔案再改過就會重新提醒 |
+| `start-card.cfg` | 控制台「不再顯示」鈕 | `hide=1` 時不顯示「開始使用」卡 |
 | `auto-deregister.log` | 控制台 | 關窗後自動註銷的紀錄:條件全過就自己刪 `ACTIVE_WINDOWS.md` 那一列,沒過就寫 PANEL request 通知管家 |

@@ -201,6 +201,8 @@ function LoadSessions {
     # level / waitType / aging / unread ----
     $msgText = ([string]$st.message -replace '\\n', ' '); $lastText = ([string]$st.last_msg -replace '\\n', ' ')
     $waitText = $msgText; if (-not $waitText -or $waitText -like 'Claude is waiting*') { $waitText = $lastText }
+    # the card shows this text: drop markdown marks (bold, inline code, heading #) so it reads as plain words
+    $waitText = ($waitText -replace '\*\*|__|`', '' -replace '(^|\s)#{1,6}\s+', '$1' -replace '\\"', '"').Trim()
     if ($lim) { $waitText = "⛔ 因帳號上限被拒,已停下:$($lim.text)" }
     $waitType = ''   # perm | decide | external | ''
     $dueText = ''; $dueAt = 0; $extKind = ''; $plugWhy = ''
@@ -338,7 +340,7 @@ function CloseRows($active, $unread, $now) {
     $gaps = @(); $missing = @()
     if (-not $reps.processed.Count -and -not $reps.inbox.Count) { $missing += '沒有報告' } elseif (-not $reps.processed.Count) { $missing += '報告在 inbox 尚未歸檔' }
     if (-not $reviewed) { $missing += "$($MgrName)複核未過" }
-    $ur = @($unread | Where-Object { $_.task -eq $s.task }).Count; if ($ur) { $gaps += "reply 未讀 $ur" }
+    $ur = @($unread | Where-Object { $_.task -eq $s.task }).Count; if ($ur) { $gaps += "reply 未確認讀取 $ur" }
     $openReq = 0; foreach ($fp in Files "$PM\coordination\requests" "$($s.task)-*.md") { if ($fp -notlike '*.DONE.md') { $openReq++ } }; if ($openReq) { $gaps += "request 未結 $openReq" }
     $mcpRecent = $false; foreach ($l in $s.events) { if ($l -like '*|mcp|*') { $p = $l -split '\|', 3; if (([long]$p[0]) -gt ($now - 120)) { $mcpRecent = $true } } }
     if ($mcpRecent) { $gaps += 'MCP 兩分鐘內使用中' }
@@ -509,14 +511,19 @@ function Build {
   foreach ($k in @($previews.Keys)) { $previews[$k] = @($previews[$k] | Sort-Object at -Descending) }
   $hi = @($active | Where-Object { $_.ctx -ge 85 })
   $projectKeys = @(@($projects.Keys) + @($active | ForEach-Object { $_.project }) | Where-Object { $_ } | Sort-Object -Unique)
-  # reply unread
-  $unread = @()
+  # replies not confirmed read: only evidence counts = the window opened the file with the Read tool (hook event) AFTER the
+  # file's last change, or someone pressed 「已處理」 in the console (coordination\live\reply-ack.txt: "<file>|<mtime epoch>").
+  # A reply read some other way (shell, an earlier session id) shows here until acknowledged, so the wording is
+  # 「未確認讀取」, not 「未讀」.
+  $unread = @(); $ack = @{}
+  try { if ([IO.File]::Exists("$LIVE\reply-ack.txt")) { foreach ($l in [IO.File]::ReadAllLines("$LIVE\reply-ack.txt", [Text.Encoding]::UTF8)) { $q = $l -split '\|'; if ($q.Count -ge 2) { $ack[$q[0]] = [long]$q[1] } } } } catch {}
   foreach ($s in $active) {
     if ($s.task -notmatch '^T-') { continue }
-    $read = @{}; foreach ($l in $s.events) { if ($l -like '*|reply_read|*') { $read[($l -split '\|', 3)[2]] = $true } }
+    $read = @{}; foreach ($l in $s.events) { if ($l -like '*|reply_read|*') { $q = $l -split '\|', 3; $t = 0L; [void][long]::TryParse($q[0], [ref]$t); if (-not $read.ContainsKey($q[2]) -or $t -gt $read[$q[2]]) { $read[$q[2]] = $t } } }
     foreach ($fp in Files "$PM\coordination\replies" "$($s.task)-*.md") {
       $fn = [IO.Path]::GetFileName($fp); $m = Epoch ([IO.File]::GetLastWriteTime($fp))
-      if (-not $read.ContainsKey($fn) -and $m -gt ($now - 7 * 86400)) { $unread += [pscustomobject]@{ task = $s.task; file = $fn; age = Age $m; sec = ($now - $m) } }
+      $seen = ($read.ContainsKey($fn) -and ($read[$fn] -ge $m - 5 -or $read[$fn] -eq 0)) -or ($ack.ContainsKey($fn) -and $ack[$fn] -ge $m)
+      if (-not $seen -and $m -gt ($now - 7 * 86400)) { $unread += [pscustomobject]@{ task = $s.task; file = $fn; age = Age $m; sec = ($now - $m); mtime = $m } }
     }
   }
   # common-layer parallel touches (3 h)
@@ -593,7 +600,7 @@ function Build {
   if ($storm) { $alerts += AddAlert 'crit' '程序堆積' "taskkill $nKill · bash $nBash · conhost $nCon。機器可能正在卡頓;建議暫停面板並通知$($MgrName)。" }
   foreach ($s in $hi) { $alerts += AddAlert 'warn' $s.task "context $($s.ctx)%,快 compact,先寫 HANDOVER。" }
   foreach ($k in $layers.Keys) { $t = @($layers[$k].Keys); if ($t.Count -ge 2) { $alerts += AddAlert 'crit' '共用層並行' "${k}:$($t -join ' · ') 3 小時內都動過,Gate① 先協調。" } }
-  $old = @($unread | Where-Object { $_.sec -gt 1800 }); if ($old.Count) { $alerts += AddAlert 'warn' 'reply 未讀' "$($old.Count) 份超過 30 分鐘沒被對應窗讀到:$(($old | ForEach-Object { $_.task }) -join ' · ')。" }
+  $old = @($unread | Where-Object { $_.sec -gt 1800 }); if ($old.Count) { $alerts += AddAlert 'warn' 'reply 未確認讀取' "$($old.Count) 份超過 30 分鐘沒看到對應窗用 Read 開過(用別的方式讀過的,在詳情按「已處理」):$(($old | ForEach-Object { $_.task }) -join ' · ')。" }
   if ($inbox) { $alerts += AddAlert 'info' 'reports/inbox' "$inbox 份報告待收。" }
   $byProject = @{}; foreach ($a in $active) { if (-not $byProject.ContainsKey($a.project)) { $byProject[$a.project] = @() }; $byProject[$a.project] += $a }
   $codex = $null; if ([string]$BUTLER.show_codex -eq 'on') { try { $codex = CodexQuota } catch { $codex = $null } }   # Codex is an addon: hidden unless setup -Addon codex
@@ -704,7 +711,7 @@ code{background:#1b1f27;border:1px solid var(--line);border-radius:3px;padding:1
     [void]$sb.Append('</ul></details>')
   }
   if ($unread.Count) {
-    [void]$sb.Append("<details><summary>reply 未讀($($unread.Count))— $($MgrName)寫了、對應窗還沒 Read</summary><ul>")
+    [void]$sb.Append("<details><summary>reply 未確認讀取($($unread.Count))— $($MgrName)寫了、還沒看到對應窗用 Read 開過</summary><ul>")
     foreach ($r in ($unread | Sort-Object sec -Descending)) { $c = ''; if ($r.sec -gt 1800) { $c = 'crit' }; [void]$sb.Append("<li><b>$(Esc $r.task)</b> $(Esc $r.file) <span class=`"$c`">$($r.age)</span></li>") }
     [void]$sb.Append('</ul></details>')
   }
