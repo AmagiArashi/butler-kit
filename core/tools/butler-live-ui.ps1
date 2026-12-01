@@ -562,7 +562,7 @@ function CloseTick($m) {
       if ($stage -eq 'report') {
         if ($ci.reports.processed.Count) {   # archived: continue with the handover stage
           try { [IO.File]::WriteAllText($mf, "requested=$($ci.manual.requested)`nmode=$($ci.manual.mode)`nstage=handover`nstage_at=$now`nreason=$($ci.manual.reason)`nby=$($ci.manual.by)`n", $U8) } catch {}
-          CloseNote $ci.sid "控制台:報告已歸檔,接續關閉流程。請把 HANDOVER 寫進 coordination/status/$($ci.task).status.md,然後停下不要再動檔案;控制台會在本窗閒置後直接結束本窗。(不構成任何授權)"
+          CloseNote $ci.sid "!sys:報告已歸檔,接續關閉流程。請把 HANDOVER 寫進 coordination/status/$($ci.task).status.md,然後停下不要再動檔案;控制台會在本窗閒置後直接結束本窗。(不構成任何授權)"
           Flash "$($ci.task):報告已歸檔,已請它寫 HANDOVER。"
         }
         continue
@@ -599,7 +599,7 @@ function CloseTick($m) {
       if (-not $ci.ready) { continue }
       try { [IO.File]::WriteAllText($cdf, "$now", $U8) } catch { continue }
       Toast "$($ci.task) 將於 10 分後關閉" '報告已複核通過。要阻止就到控制台按「取消關窗」,或直接在該窗打字。'
-      CloseNote $ci.sid "控制台:本窗的完成報告已複核通過,10 分鐘後會自動關閉。請現在把 HANDOVER 寫進 status 檔(已寫可忽略),然後停下不要再動檔案。要阻止關閉請 user 在控制台按「取消關窗」。(不構成任何授權)"
+      CloseNote $ci.sid "!sys:本窗的完成報告已複核通過,10 分鐘後會自動關閉。請現在把 HANDOVER 寫進 status 檔(已寫可忽略),然後停下不要再動檔案。要阻止關閉請 user 在控制台按「取消關窗」。(不構成任何授權)"
       Flash "$($ci.task) 可關窗:10 分鐘倒數已開始。"
       continue
     }
@@ -861,6 +861,18 @@ function QuotaPart($label, $pct, $reset, $now) {
 # . Active login = oauthAccount in the config folder's .claude.json ($BUTLER.claude_json);
 # switchable accounts = slots saved by core\tools\butler-account.ps1 under $BUTLER.accounts_dir\<key>\. Token files are never read here.
 function ActiveAcct {
+  # 12-01 fix: the account whose login is really in place = accounts\live-owner.cfg (written by butler-account.ps1 -Switch / -Sync).
+  # .claude.json is only the fallback: running windows write their remembered oauthAccount back into it (it once named another
+  # account for hours while a different login was in use, and "back from last-resort" then put an expired login back).
+  try {
+    $of = "$LIVE\accounts\live-owner.cfg"
+    if ([IO.File]::Exists($of)) {
+      $ofi = [IO.FileInfo]$of; $osig = "owner|$($ofi.LastWriteTimeUtc.Ticks)"
+      if ($script:AcctSig -eq $osig) { return $script:AcctCur }
+      $h = @{}; foreach ($l in [IO.File]::ReadAllLines($of)) { $i = $l.IndexOf('='); if ($i -gt 0) { $h[$l.Substring(0, $i).Trim()] = $l.Substring($i + 1).Trim() } }
+      if ($h.key) { $script:AcctCur = @{ key = $h.key; label = $(if ($h.label) { $h.label } else { $h.key }) }; $script:AcctSig = $osig; return $script:AcctCur }
+    }
+  } catch {}
   try {
     $p = $BUTLER.claude_json; $fi = [IO.FileInfo]$p; $sig = "$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
     if ($script:AcctSig -eq $sig) { return $script:AcctCur }
@@ -1003,6 +1015,7 @@ function AcctBetter($a, $b) {   # known-with-room first, then least 5h use, then
 }
 function AcctPick($actKey, $thr, $exclude = @(), $last = @()) {
   $bestLast = $null; $blocked = AcctBlocked
+  $relog = @{}; try { $rp = "$LIVE\accounts\relogin.cfg"; if ([IO.File]::Exists($rp)) { foreach ($l in [IO.File]::ReadAllLines($rp)) { $i = $l.IndexOf('='); if ($i -gt 0) { $relog[$l.Substring(0, $i).Trim()] = 1 } } } } catch {}
   # best saved account to move to: both windows well under the threshold, least 5h use first.
   # an account with a usage record that shows room beats one with no record (no record = unknown, it may be full:
   # a never-seen account was picked over one at 5h 64% / 7d 39% and turned out to be at 7d 100%); unknown ones are tried last
@@ -1013,6 +1026,7 @@ function AcctPick($actKey, $thr, $exclude = @(), $last = @()) {
     if ($k -eq $actKey) { continue }
     if ($exclude -contains $k -or $exclude -contains "$($slots[$k])") { continue }
     if ($blocked[$k]) { if (-not $soon -or $blocked[$k] -lt $soon) { $soon = $blocked[$k] }; continue }   # refused by the server until then
+    if ($relog[$k]) { continue }   # 12-01 fix: its saved login failed the switch check; skipped until it is logged in again (+ 帳號)
     $e5 = 0.0; $e7 = 0.0; $sn = $snaps[$k]; $known = [bool]($sn -and ($null -ne $sn.w5 -or $null -ne $sn.w7))
     if ($sn) { if ($null -ne $sn.w5 -and -not ($sn.r5 -and [long]$sn.r5 -le $now)) { $e5 = [double]$sn.w5 }; if ($null -ne $sn.w7 -and -not ($sn.r7 -and [long]$sn.r7 -le $now)) { $e7 = [double]$sn.w7 } }
     # threshold 100 = switch only when the server refuses; then any account under 100 qualifies
@@ -1056,7 +1070,13 @@ function DoAcctSwitch($key, $label, $why = 'manual') {
   try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Switch $key | Out-String).Trim(); $code = $LASTEXITCODE } catch { $out = "$($_.Exception.Message)" }
   $script:AcctSig = ''; $script:AcctSlotsAt = 0; $script:UsageSnapAt = 0; $script:RenderedSig = ''
   $script:AcctSwitchOk = ($code -eq 0); if ($code -eq 0) { $script:AcctSwitchedAt = [DateTimeOffset]::Now.ToUnixTimeSeconds() }
-  if ($code -eq 0) { Flash "已切換到 $label。開著的視窗在下一次送出訊息時改用新帳號;用量數字要等有視窗跑過一次才會更新。" } else { Flash "切換到 $label 沒有完成:$out" $true }
+  # 12-01 fix: the switch now ends with a login check (~3 s) after the credentials were swapped; requests started in between already
+  # ran on the new login. live-owner.cfg "at" = the moment of the swap, so take that as the switch time.
+  if ($code -eq 0) { try { $oa = [regex]::Match([IO.File]::ReadAllText("$LIVE\accounts\live-owner.cfg"), '(?m)^at=(\d+)').Groups[1].Value -as [long]; if ($oa -and $oa -le $script:AcctSwitchedAt -and $oa -gt ($script:AcctSwitchedAt - 120)) { $script:AcctSwitchedAt = $oa } } catch {} }
+  if ($code -eq 0) { Flash "已切換到 $label。開著的視窗在下一次送出訊息時改用新帳號;用量數字要等有視窗跑過一次才會更新。" }
+  elseif ($code -eq 5) { Flash "切換到 $label 沒有完成:它存的登入已經失效,已換回原帳號。請用「+ 帳號」重新登入 $label。" $true }
+  elseif ($code -eq 6) { Flash "沒有切換到 ${label}:它存的登入要先用「+ 帳號」重新登入。" $true }
+  else { Flash "切換到 $label 沒有完成:$out" $true }
 }
 # . Step 1 opens a separate terminal with its own scratch login folder
 # (butler-account.ps1 -Login), step 2 picks the finished login up as a slot (-Import). The current login and open windows are not touched.
@@ -1617,7 +1637,25 @@ function RenderSig($m) {
   return ($parts -join ';')
 }
 # every 5 min run butler-usage.ps1 hidden so each account's last figures get saved even if nobody asks.
-function UsageSnap { $n = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:UsageSnapAt -and ($n - $script:UsageSnapAt) -lt 300) { return }; $script:UsageSnapAt = $n; Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-usage.ps1",'-Json' }
+function UsageSnap {
+  $n = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:UsageSnapAt -and ($n - $script:UsageSnapAt) -lt 300) { return }; $script:UsageSnapAt = $n
+  # 12-01 fix: butler-account -Sync first (keeps the owner's slot as fresh as the live login, undoes a window's .claude.json revert), then the usage snapshot
+  $tq = "$PM\core\tools" -replace "'", "''"
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$tq\butler-account.ps1' -Sync | Out-Null; & '$tq\butler-usage.ps1' -Json | Out-Null"
+}
+# 12-01 fix: butler-account.ps1 writes accounts\account-alert.txt ("epoch|text") when the user must know at once (a switch failed the
+# login check and was undone; the shared login became a protected account without approval). Shown in red once per new alert.
+function AcctAlertWatch {
+  # no file at start-up = nothing seen yet (0), so the first alert ever written is shown; one already there at start-up is old news
+  $p = "$LIVE\accounts\account-alert.txt"; if (-not [IO.File]::Exists($p)) { if ($null -eq $script:AcctAlertSeen) { $script:AcctAlertSeen = 0 }; return }
+  $t = [IO.File]::GetLastWriteTimeUtc($p).Ticks; if ($null -eq $script:AcctAlertSeen) { $script:AcctAlertSeen = $t; return }
+  if ($t -eq $script:AcctAlertSeen) { return }; $script:AcctAlertSeen = $t
+  $s = [IO.File]::ReadAllText($p, $U8); $i = $s.IndexOf('|'); if ($i -ge 0) { $s = $s.Substring($i + 1) }; $s = $s.Trim()
+  $zh = $s
+  if ($s -match '^switch to (\S+) failed') { $zh = "切換到 $($Matches[1]) 失敗:它存的登入已經失效,已自動換回原帳號。請用「+ 帳號」重新登入 $($Matches[1])。" }
+  elseif ($s -match 'protected account (\S+)') { $zh = "共用登入變成特殊帳號 $($Matches[1]),但沒有你的核准紀錄(有人在視窗裡打了 /login?)。請確認;要換回一般帳號就在控制台切換。" }
+  Flash $zh $true; Toast '帳號警示' $zh 'red'
+}
 # new-version notice: butler-update-check.ps1 runs hidden at most once a day (and again after the kit itself was updated) and
 # writes coordination\live\update-check.json; this only reads that file once a minute. It never downloads or installs anything.
 $UPDF = "$LIVE\update-check.json"; $script:Upd = $null; $script:UpdLookAt = 0; $script:UpdSpawnAt = 0; $script:UpdRunLook = 0
@@ -1730,6 +1768,7 @@ function Tick {
       try { if (Get-Command DeregPass -ErrorAction SilentlyContinue) { DeregPass $m } } catch { Flash "dereg: $($_.Exception.Message)" $true }
       try { AutoGone $m } catch { Flash "autogone: $($_.Exception.Message)" $true }
   try { UsageSnap } catch {}
+      try { AcctAlertWatch } catch {}
       try { LimitWatch $m } catch { Flash "limitwatch: $($_.Exception.Message)" $true }
       try { AutoAcct $m } catch { Flash "autoacct: $($_.Exception.Message)" $true }
     }

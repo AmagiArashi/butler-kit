@@ -78,6 +78,33 @@ function TranscriptLimit($tp) {
     $lines = [Text.Encoding]::UTF8.GetString($buf, 0, $r).Split("`n")
     for ($i = $lines.Length - 1; $i -ge 1; $i--) {   # index 0 may be a cut line
       $l = $lines[$i]; if ($l.Length -lt 20) { continue }
+      # 12-01 fix (windows that stopped a few seconds after an automatic switch got no resume note): Claude Code 2.1.33x ends the
+      # turn normally and then writes a system line "Usage limit reached - set to continue automatically at 7:30pm" (no apiError
+      # entry at all). Switching the login cancels that ("Automatic continue stopped - your login changed or ended"), so the window
+      # waits for a prompt. The time of the "Usage limit reached" line is the refusal time (the later "stopped" line is not: it
+      # comes after the switch). The older apiError form below is still recognised.
+      if ($l.Contains('"subtype":"informational"')) {
+        if ($l -match '"content":"(Usage limit reached[^"]{0,120})"') {
+          $txt = $Matches[1]; $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
+          $rs = 0
+          if ($txt -match '(?i)at (\d{1,2})(?::(\d{2}))?\s*(am|pm)') {
+            try { $h = [int]$Matches[1] % 12; if ($Matches[3] -ieq 'pm') { $h += 12 }; $mi = $(if ($Matches[2]) { [int]$Matches[2] } else { 0 })
+              $base = [DateTimeOffset]::FromUnixTimeSeconds($(if ($at) { $at } else { NowEpoch })).ToLocalTime(); $d = $base.Date.AddHours($h).AddMinutes($mi); if ($d -le $base.DateTime) { $d = $d.AddDays(1) }
+              $rs = [DateTimeOffset]::new($d).ToUnixTimeSeconds() } catch {}
+          }
+          # the request that hit the limit went out on the login in place when it STARTED (a long answer can finish after a switch):
+          # use the main-thread api-request just before this line, so LimitWatch blames the right account
+          $req = 0
+          for ($j = $i - 1; $j -ge 1 -and $j -ge $i - 200; $j--) {
+            $lj = $lines[$j]
+            if ($lj.Contains('"type":"api-request"') -and $lj.Contains('"querySource":"repl_main_thread"') -and $lj -match '"timestamp":"([^"]+)"') { try { $req = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {}; break }
+            if ($lj.Contains('"type":"user"') -and -not $lj.Contains('"tool_result"')) { break }   # a new prompt: no request found for this turn
+          }
+          $val = @{ at = $(if ($req -gt 0 -and $req -le $at) { $req } else { $at }); seenAt = $at; err = 'usage_limit_reached'; text = $txt; resets = $rs }
+          break
+        }
+        continue   # other notices (incl. "Automatic continue stopped") never end the search
+      }
       $isA = $l.Contains('"type":"assistant"'); if (-not $isA -and -not $l.Contains('"type":"user"')) { continue }
       if ($isA -and $l -match '"apiError":"([^"]*)"') {
         $err = $Matches[1]; $txt = ''; if ($l -match '"text":"([^"]{0,160})') { $txt = $Matches[1] }
@@ -472,8 +499,11 @@ function Build {
   # active login (7d alone is not enough: resets are rounded to the hour and two accounts shared one on ).
   $foreignR7 = @(); $rl5RefAt = 0; $rl7RefAt = 0
   try {
-    $ak = ''; $mm = [regex]::Match([IO.File]::ReadAllText($BUTLER.claude_json), '"oauthAccount"\s*:\s*\{[^}]*\}')
-    if ($mm.Success) { $uu = [regex]::Match($mm.Value, '"accountUuid"\s*:\s*"([^"]+)"').Groups[1].Value; if ($uu) { $ak = $uu.Substring(0, [math]::Min(8, $uu.Length)) } }
+    $ak = ''
+    # 12-01 fix: the recorded owner of the live login first (.claude.json can be rewritten by a running window)
+    $ofp = "$LIVE\accounts\live-owner.cfg"; if ([IO.File]::Exists($ofp)) { $km = [regex]::Match([IO.File]::ReadAllText($ofp), '(?m)^key=(\S+)'); if ($km.Success) { $ak = $km.Groups[1].Value } }
+    if (-not $ak) { $mm = [regex]::Match([IO.File]::ReadAllText($BUTLER.claude_json), '"oauthAccount"\s*:\s*\{[^}]*\}')
+    if ($mm.Success) { $uu = [regex]::Match($mm.Value, '"accountUuid"\s*:\s*"([^"]+)"').Groups[1].Value; if ($uu) { $ak = $uu.Substring(0, [math]::Min(8, $uu.Length)) } } }
     if ($ak -and [IO.Directory]::Exists("$LIVE\accounts")) {
       foreach ($fp in [IO.Directory]::GetFiles("$LIVE\accounts", 'claude-*.json')) { try { $sj = [IO.File]::ReadAllText($fp, $U8) | ConvertFrom-Json; if ($sj.r7 -and $sj.r5 -and "$($sj.key)" -ne $ak) { $foreignR7 += , @([long]$sj.r5, [long]$sj.r7) } } catch {} }
     }

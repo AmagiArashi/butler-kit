@@ -19,7 +19,23 @@
 #   older than $STALE_H hours are deleted by -Import and -Login. Incomplete / failed imports are kept.
 # Login <name> -Protect writes the marker _login\<name>\.butler-protect;
 #                         -Import lists the account of THAT login (imported, or the existing one it matched) in protected.cfg.
-param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect)
+# 12-01 fix (a switch put back an expired login, every window had to log in again in the browser):
+#   * Whose login sits in .credentials.json is recorded in coordination\live\accounts\live-owner.cfg (key / label / at / how) by
+#     -Switch and -Sync. The oauthAccount in .claude.json is NOT trusted for that: running windows write their own remembered
+#     copy back (it named another account for hours while a different login was in use; no /login, no switch). The owner changes
+#     only on a switch, or when a /login typed in a window is found in the transcripts (then the window's account is adopted).
+#   * -Sync (run by the console every 5 min): puts the owner's oauthAccount back into .claude.json when a window reverted it,
+#     and saves the live login into the OWNER's slot whenever it changed (windows refresh it; a slot only saved when switching
+#     away went stale and its refresh token was dead by the time it was put back).
+#   * -Switch checks the login it put in place with one tiny request (claude -p, haiku, no hooks, no tools, no session file).
+#     "not logged in / expired" => the files saved just before are put back, the account is listed in relogin.cfg (the console stops
+#     picking it, -Switch refuses it with exit 6 until it is imported again) and the exit code is 5. A usage-limit answer counts
+#     as a working login; an answer that cannot be read is logged as check=unknown and the switch stands.
+#   * account-alert.txt (epoch|text): something the user must see (the shared login became a protected account without the
+#     switch.log line "approved by user"; a switch failed the check). The console shows it in red once per change.
+#   * -Switch / -Sync / -Save take ~\.claude-accounts\_lock so only one of them touches the live login at a time.
+#   BUTLER_ACCT_PROBE=ok|auth|limit|skip overrides the check (fake-data tests only).
+param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect, [switch]$Sync)
 $ErrorActionPreference = 'Stop'
 trap { "error: $($_.Exception.Message)"; exit 1 }
 $U8 = New-Object System.Text.UTF8Encoding($false)
@@ -40,7 +56,9 @@ function Read-Text($p) {
 function Write-Atomic($p, $text) {
   $tmp = "$p.pmtmp"; [IO.File]::WriteAllText($tmp, $text, $U8)
   for ($i = 0; $i -lt 8; $i++) {
-    try { if ([IO.File]::Exists($p)) { [IO.File]::Replace($tmp, $p, $null) } else { [IO.File]::Move($tmp, $p) }; return } catch { Start-Sleep -Milliseconds 200 }
+    # [NullString]::Value, not $null: PowerShell passes $null to a string parameter as "", Replace then threw "path is not of a legal form"
+    # on every try and each write fell back to Copy after 1.6 s (12-01 fix: a switch with its login check writes several files)
+    try { if ([IO.File]::Exists($p)) { [IO.File]::Replace($tmp, $p, [NullString]::Value) } else { [IO.File]::Move($tmp, $p) }; return } catch { Start-Sleep -Milliseconds 200 }
   }
   [IO.File]::Copy($tmp, $p, $true); [IO.File]::Delete($tmp)
 }
@@ -85,12 +103,90 @@ function Save-Slot($accObj, $credObj) {
   Write-Atomic (Join-Path $d 'claudeAiOauth.json') $credObj
   $id
 }
-function Save-Active {
-  $acc = Get-Obj (Read-Text $CONF) 'oauthAccount'; $cred = Get-Obj (Read-Text $CRED) 'claudeAiOauth'
-  if (-not $acc -or -not $cred) { throw 'no active Claude login found (oauthAccount / claudeAiOauth missing)' }
+function Save-Active {   # 12-01 fix: saves into the OWNER's slot (Live-Owner), not the account .claude.json happens to name
+  param($lo = $(Live-Owner))
+  if (-not $lo.id) { throw 'no active Claude login found (oauthAccount missing)' }
+  $cred = Get-Obj (Read-Text $CRED) 'claudeAiOauth'; if (-not $cred) { throw 'no active Claude login found (claudeAiOauth missing)' }
+  $acc = $null
+  if ($lo.how -in 'owner', 'conf-reverted') { $acc = Slot-Acc $lo.id.key }
+  if (-not $acc -and $lo.conf -and $lo.conf.key -eq $lo.id.key) { $acc = $lo.conf.acc }
+  if (-not $acc) { throw "owner $($lo.id.label) has no slot and .claude.json names another account; nothing saved" }
   Save-Slot $acc $cred
 }
+function Take-Lock($tries) {   # one butler-account at a time touches the live login (switch / sync / save); released when the process ends
+  for ($i = 0; $i -lt $tries; $i++) { try { return [IO.File]::Open((Join-Path $VAULT '_lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { Start-Sleep -Milliseconds 200 } }
+  $null
+}
 function Note($s) { [IO.File]::AppendAllText($LOG, ("{0} {1}`r`n" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $s), $U8) }
+# ---- 12-01 fix: owner of the live login, re-login list, alerts, login check (see header) ----
+$OWNERF = Join-Path $ACCDIR 'live-owner.cfg'; $RELOGF = Join-Path $ACCDIR 'relogin.cfg'; $ALERTF = Join-Path $ACCDIR 'account-alert.txt'
+function Now-Epoch { [DateTimeOffset]::Now.ToUnixTimeSeconds() }
+function Read-Kv($p) { $h = @{}; if ([IO.File]::Exists($p)) { foreach ($l in [IO.File]::ReadAllLines($p, $U8)) { $i = $l.IndexOf('='); if ($i -gt 0) { $h[$l.Substring(0, $i).Trim()] = $l.Substring($i + 1).Trim() } } }; $h }
+function Read-Owner { $h = Read-Kv $OWNERF; if (-not $h.key) { return $null }; @{ key = $h.key; label = $(if ($h.label) { $h.label } else { $h.key }); at = [long]($h.at -as [long]); how = $h.how } }
+function Write-Owner($id, $how) { Write-Atomic $OWNERF ("key=$($id.key)`r`nlabel=$($id.label)`r`nat=$(Now-Epoch)`r`nhow=$how`r`n") }
+function Slot-Acc($key) { $p = Join-Path (Join-Path $VAULT $key) 'oauthAccount.json'; if ([IO.File]::Exists($p)) { Read-Text $p } else { $null } }
+function Protected-List { $f = Join-Path $ACCDIR 'protected.cfg'; if (-not [IO.File]::Exists($f)) { return @() }; @([IO.File]::ReadAllLines($f, $U8) | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ }) }
+function Is-Protected($id) { $p = Protected-List; ($p -contains $id.label -or $p -contains $id.key) }
+function Alert($text) { Write-Atomic $ALERTF ("$(Now-Epoch)|$text"); Note "ALERT $text" }
+function Set-Relogin($key, $on) {
+  $h = Read-Kv $RELOGF; if ($on) { $h[$key] = "$(Now-Epoch)" } elseif ($h.ContainsKey($key)) { $h.Remove($key) } else { return }
+  Write-Atomic $RELOGF $(if ($h.Count) { (($h.Keys | ForEach-Object { "$_=$($h[$_])" }) -join "`r`n") + "`r`n" } else { '' })
+}
+# the protected account reached the shared login: fine only if switch.log has the user's approval for it after $since
+function Approved-Since($label, $since) {
+  try { foreach ($l in [IO.File]::ReadAllLines($LOG, $U8)) { if ($l -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) switch -> (.+) approved by user' -and $Matches[2].Trim() -eq $label) { $e = [DateTimeOffset]::new([datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)).ToUnixTimeSeconds(); if ($e -ge $since - 60) { return $true } } } } catch {}
+  $false
+}
+# a /login typed in a window of this config folder since $since: transcripts record it as a local_command line
+function UserLogin-Since($since) {
+  $root = Join-Path $BUTLER.claude_config_dir 'projects'; if (-not [IO.Directory]::Exists($root)) { return $null }
+  $t0 = [DateTimeOffset]::FromUnixTimeSeconds($since).UtcDateTime; $best = $null
+  foreach ($f in [IO.Directory]::GetFiles($root, '*.jsonl', [IO.SearchOption]::AllDirectories)) {
+    try {
+      if ([IO.File]::GetLastWriteTimeUtc($f) -lt $t0) { continue }
+      $fs = [IO.File]::Open($f, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+      try { $take = [math]::Min($fs.Length, 3000000); [void]$fs.Seek(-$take, [IO.SeekOrigin]::End); $buf = New-Object byte[] $take; $n = $fs.Read($buf, 0, $take); $txt = $U8.GetString($buf, 0, $n) } finally { $fs.Dispose() }
+      foreach ($line in $txt.Split("`n")) {
+        if ($line.IndexOf('"local_command"') -lt 0 -or $line.IndexOf('<command-name>/login</command-name>') -lt 0) { continue }
+        $ts = [regex]::Match($line, '"timestamp"\s*:\s*"([^"]+)"').Groups[1].Value; if (-not $ts) { continue }
+        $e = [DateTimeOffset]::Parse($ts).ToUnixTimeSeconds(); if ($e -ge $since -and (-not $best -or $e -gt $best)) { $best = $e }
+      }
+    } catch {}
+  }
+  $best
+}
+# who the live login belongs to: the recorded owner, unless a /login typed after it says otherwise (then the account the window
+# wrote into .claude.json is the one it logged in). Returns @{ id; conf; how } - id = $null when nothing is known at all.
+function Live-Owner {
+  $conf = Active; $own = Read-Owner
+  if (-not $own) { if ($conf) { return @{ id = $conf; conf = $conf; how = 'init' } }; return @{ id = $null; conf = $null; how = 'none' } }
+  $oid = @{ key = $own.key; label = $own.label; at = $own.at }
+  if (-not $conf -or $conf.key -eq $own.key) { return @{ id = $oid; conf = $conf; how = 'owner' } }
+  $lg = UserLogin-Since $own.at
+  if ($lg) { return @{ id = $conf; conf = $conf; how = 'user-login'; at = $lg } }
+  @{ id = $oid; conf = $conf; how = 'conf-reverted' }
+}
+# one tiny request on the login now in place. ok | limit (refused for usage = login works) | auth (must log in again) | unknown
+function Test-Login {
+  $ov = "$env:BUTLER_ACCT_PROBE"; if ($ov) { return $ov }
+  $exe = Find-ClaudeExe; if (-not $exe -or -not [IO.File]::Exists($exe)) { return 'unknown' }
+  $wd = Join-Path $env:TEMP 'butler-account-probe'; [void][IO.Directory]::CreateDirectory($wd)
+  $cargs = '-p "Reply with the single word: ok" --restricted --strict-mcp-config --no-session-persistence --model haiku --max-turns 1'
+  $psi = New-Object Diagnostics.ProcessStartInfo; $psi.WorkingDirectory = $wd
+  if ($exe -like '*.cmd') { $psi.FileName = $env:ComSpec; $psi.Arguments = "/d /s /c `"`"$exe`" $cargs`"" } else { $psi.FileName = $exe; $psi.Arguments = $cargs }
+  $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+  # always the shared login of THIS install's config folder, whatever the caller runs under
+  if ($BUTLER.claude_default) { [void]$psi.EnvironmentVariables.Remove('CLAUDE_CONFIG_DIR') } else { $psi.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = $BUTLER.claude_config_dir }
+  try {
+    $p = [Diagnostics.Process]::Start($psi); $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(90000)) { try { $p.Kill() } catch {}; return 'unknown' }
+    $txt = "$($so.Result)`n$($se.Result)"
+  } catch { return 'unknown' }
+  if ($txt -match '(?i)usage limit|hit your .*limit|rate limit|limit reached|resets? (at|in)|spend(ing)? limit|out of (extra )?usage') { return 'limit' }
+  if ($txt -match '(?i)not logged in|/login|log ?in again|authenticat|unauthori[sz]ed|\b401\b|\b403\b|oauth|token.*(expired|revoked|invalid)|invalid.*(token|credential|grant)') { return 'auth' }
+  if ($p.ExitCode -eq 0) { return 'ok' }
+  'unknown'
+}
 # Chinese UI strings, kept as base64 so this file stays ASCII. To change them: decode, edit, re-encode as
 #   [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(<json text>)) and paste here).
 $ZH64 = 'ewoicm1UaXRsZSI6ICLnp7vpmaQgQ2xhdWRlIOW4s+iZnzp7MH0iLAoicm1IZWFkIjogIuimgeW+numAmeWPsOmbu+iFpuenu+mZpCBDbGF1ZGUg5biz6Jmf44CMezB944CN5ZeOPyIsCiJybUFjY3QiOiAi5biz6JmfOnswfSjku6PomZ8gezF9KSIsCiJybVNhdmVkIjogIueZu+WFpeWtmOaqlOaZgumWkzp7MH0iLAoicm1CbG9ja2VkIjogIueLgOaFizrlt7Lmu78sezB9IOaBouW+qSIsCiJybUZyZWUiOiAi54uA5oWLOuWPr+S9v+eUqCIsCiJybVByb3QiOiAi6YCZ5piv54m55q6K5biz6JmfLOenu+mZpOW+jOS5n+acg+W+nueJueauiuW4s+iZn+WQjeWWruaLv+aOiSIsCiJybURvIjogIuaMieOAjOaYr+OAjeacgzoiLAoicm1EbzEiOiAi44O75Yiq5o6J6YCZ5Y+w6Zu76IWm5a2Y55qE6YCZ5YCL5biz6Jmf55m75YWlIiwKInJtRG8yIjogIuODu+W+nuiHquWLleWIh+aPm+OAgeeJueauiuW4s+iZn+OAgeW3sua7v+WQjeWWruS4reaLv+aOieWugyIsCiJybURvMyI6ICLjg7vmjqfliLblj7DlupXpg6jkuI3lho3poa/npLrlroMs5LmL5b6M5LiN6IO95YaN5YiH5o+b6YGO5Y67IiwKInJtS2VlcCI6ICLkuI3lj5flvbHpn786IiwKInJtS2VlcDEiOiAi44O755uu5YmN5L2/55So5Lit55qE5biz6JmfIHswfSDoiIfmiYDmnInplovokZfnmoToppbnqpciLAoicm1LZWVwMiI6ICLjg7tBbnRocm9waWMg56uv55qE55m75YWl5LuN5pyJ5pWIKOimgeWujOWFqOeZu+WHuuiri+WIsCBjbGF1ZGUuYWkg5biz6Jmf6Kit5a6aKSIsCiJybUJhY2siOiAi5LmL5b6M6KaB5YaN55SoOuaOp+WItuWPsOOAjCsg5biz6Jmf44CN6YeN5paw55m75YWl5Yyv5YWl44CC5oyJ44CM5ZCm44CNPSDku4Dpurzpg73kuI3li5XjgIIiCn0K'
@@ -127,7 +223,38 @@ function Clean-StaleLogins {   # never finished (no .credentials.json) and untou
   }
 }
 
-if ($Save) { $id = Save-Active; "saved: $($id.label) ($($id.key))"; Note "save $($id.label)"; exit 0 }
+if ($Save) { $lk = Take-Lock 50; $id = Save-Active; "saved: $($id.label) ($($id.key))"; Note "save $($id.label)"; exit 0 }
+
+if ($Sync) {
+  $lk = Take-Lock 50; if (-not $lk) { 'sync: busy (a switch is running)'; exit 0 }
+  $lo = Live-Owner; if (-not $lo.id) { 'sync: no Claude login'; exit 0 }
+  $id = $lo.id; $out = @()
+  if ($lo.how -eq 'init') {
+    Write-Owner $id 'init'; $out += "owner set to $($id.label) (from .claude.json)"
+    if ((Is-Protected $id) -and -not (Approved-Since $id.label 0)) { Alert "shared login is the protected account $($id.label) and switch.log has no approval for it" }
+  }
+  if ($lo.how -eq 'user-login') {
+    $when = [DateTimeOffset]::FromUnixTimeSeconds($lo.at).ToLocalTime().ToString('MM-dd HH:mm:ss')
+    Write-Owner $id 'user-login'; Set-Relogin $id.key $false; Note "adopt $($id.label): /login typed in a window at $when"; $out += "adopted $($id.label) (/login at $when)"
+    if ((Is-Protected $id) -and -not (Approved-Since $id.label ($lo.at - 600))) { Alert "shared login became the protected account $($id.label) by a /login typed in a window at $when (no approval in switch.log)" }
+  }
+  if ($lo.how -eq 'conf-reverted') {
+    $acc = Slot-Acc $id.key
+    if ($acc) { Write-Atomic $CONF (Set-Obj (Read-Text $CONF) 'oauthAccount' $acc) }
+    # note it once per reverted name per hour (a window that keeps rewriting would fill the log every 5 min)
+    $nf = Join-Path $ACCDIR 'live-owner.note'; $nk = Read-Kv $nf; $last = [long]($nk[$lo.conf.label] -as [long])
+    if ((Now-Epoch) - $last -gt 3600) { Note "conf said $($lo.conf.label) but the live login is $($id.label) (a running window rewrote .claude.json); put $($id.label) back"; $nk[$lo.conf.label] = "$(Now-Epoch)"; Write-Atomic $nf ((($nk.Keys | ForEach-Object { "$_=$($nk[$_])" }) -join "`r`n") + "`r`n") }
+    $out += ".claude.json said $($lo.conf.label); put $($id.label) back"
+  }
+  # keep the owner's slot as fresh as the live login (windows refresh it; an old copy is dead once the refresh token rotated)
+  $live = $null; if ([IO.File]::Exists($CRED)) { $live = Get-Obj (Read-Text $CRED) 'claudeAiOauth' }; $sp = Join-Path (Join-Path $VAULT $id.key) 'claudeAiOauth.json'   # not $cred: names ignore case, $cred IS $CRED
+  $acc = Slot-Acc $id.key; if (-not $acc -and $lo.conf -and $lo.conf.key -eq $id.key) { $acc = $lo.conf.acc }
+  if ($live -and $acc) {
+    $old = ''; if ([IO.File]::Exists($sp)) { $old = Read-Text $sp }
+    if ($old -ne $live) { [void](Save-Slot $acc $live); Note "sync: live login saved into slot $($id.label)"; $out += "slot $($id.label) updated" }
+  }
+  "sync: owner $($id.label)$(if ($out.Count) { '; ' + ($out -join '; ') })"; exit 0
+}
 
 if ($Login) {
   if ($Login -notmatch '^[A-Za-z0-9_-]{1,24}$') { throw 'name: letters, digits, _ or - only' }
@@ -163,7 +290,7 @@ if ($Import) {
       if (-not $acc -or -not $cred) { "skip $(Split-Path $d -Leaf): login data incomplete"; continue }
       $id = Ident $acc; $slot = Join-Path $VAULT "$($id.key)\claudeAiOauth.json"
       if ([IO.File]::Exists($slot) -and [IO.File]::GetLastWriteTimeUtc($slot) -ge [IO.File]::GetLastWriteTimeUtc($c)) { "skip $(Split-Path $d -Leaf): slot $($id.label) is already newer"; if ($wantProt) { Add-Protected $id.label }; Remove-LoginDir $d "slot $($id.label) already had this login"; continue }
-      $id = Save-Slot $acc $cred
+      $id = Save-Slot $acc $cred; Set-Relogin $id.key $false   # 12-01 fix: a fresh login clears "needs login again"
       # delete the scratch login only after the slot reads back as this account (a failed save keeps it)
       $chk = Join-Path $VAULT "$($id.key)\oauthAccount.json"; $back = $null; if ([IO.File]::Exists($chk)) { $back = Ident (Read-Text $chk) }
       "imported: $($id.label) ($($id.key)) from $(Split-Path $d -Leaf)"; Note "import $($id.label)"; $n++
@@ -178,8 +305,18 @@ if ($Import) {
 if ($Switch) {
   $slots = @(Slots); $t = @($slots | Where-Object { $_.label -eq $Switch -or $_.key -eq $Switch })
   if ($t.Count -ne 1) { throw "no saved account named '$Switch' (saved: $(($slots | ForEach-Object { $_.label }) -join ', '))" }
-  $t = $t[0]; $cur = Active
-  if ($cur -and $cur.key -eq $t.key) { "already on $($t.label)"; exit 0 }
+  $t = $t[0]
+  # 12-01 fix: a slot whose login failed the check (or is known to hold another account's login) is not put back until it is logged in again
+  if ((Read-Kv $RELOGF).ContainsKey($t.key)) { Note "switch -> $($t.label) refused: listed in relogin.cfg (log it in again with + account)"; "not switched: the saved login of $($t.label) must be logged in again first (+ account)"; exit 6 }
+  $lk = Take-Lock 50   # wait for a running -Sync (it is short); go ahead anyway after 10 s
+  # 12-01 fix: the live login's owner, not the oauthAccount a running window may have written back into .claude.json
+  $lo = Live-Owner; $cur = $lo.id
+  if ($lo.how -eq 'conf-reverted') { Note "conf said $($lo.conf.label) but the live login is $($cur.label) (a running window rewrote .claude.json)" }
+  if ($lo.how -eq 'user-login') { Note "adopt $($cur.label): /login typed in a window at $([DateTimeOffset]::FromUnixTimeSeconds($lo.at).ToLocalTime().ToString('MM-dd HH:mm:ss'))" }
+  if ($cur -and $cur.key -eq $t.key) {
+    if ($lo.how -ne 'owner') { Write-Owner $cur $lo.how; $a0 = Slot-Acc $cur.key; if ($a0) { Write-Atomic $CONF (Set-Obj (Read-Text $CONF) 'oauthAccount' $a0) } }
+    "already on $($t.label)"; exit 0
+  }
   # protected accounts are used only with the user's own approval. No flag skips this: a Windows confirm box
   # has to be clicked by a person (agents must not post clicks). Listed in coordination\live\accounts\protected.cfg.
   $protF = Join-Path $ACCDIR 'protected.cfg'; $prot = @()
@@ -194,10 +331,12 @@ if ($Switch) {
   [IO.File]::Copy($CRED, (Join-Path $bk '.credentials.json'), $true); [IO.File]::Copy($CONF, (Join-Path $bk '.claude.json'), $true)
   $old = @([IO.Directory]::GetDirectories((Join-Path $VAULT '_backup')) | Sort-Object -Descending | Select-Object -Skip 10)
   foreach ($o in $old) { try { [IO.Directory]::Delete($o, $true) } catch {} }
-  if ($cur) { [void](Save-Active) }
+  $prevAcc = $null; $prevCred = Get-Obj (Read-Text $CRED) 'claudeAiOauth'
+  if ($cur) { [void](Save-Active $lo); $prevAcc = Slot-Acc $cur.key }
   $newCred = Read-Text (Join-Path $t.dir 'claudeAiOauth.json'); $newAcc = Read-Text (Join-Path $t.dir 'oauthAccount.json')
   if (-not (Find-Obj ('"x":' + $newCred) 'x') -or -not (Ident $newAcc)) { throw "slot $($t.label) is damaged; live login left unchanged" }
   Write-Atomic $CRED (Set-Obj (Read-Text $CRED) 'claudeAiOauth' $newCred)
+  Write-Owner @{ key = $t.key; label = $t.label } 'switch'   # the credentials are the target's from here on, whatever .claude.json says
   $ok = $false
   for ($i = 0; $i -lt 4 -and -not $ok; $i++) {
     Write-Atomic $CONF (Set-Obj (Read-Text $CONF) 'oauthAccount' $newAcc)
@@ -205,8 +344,22 @@ if ($Switch) {
     $now = Active; $ok = ($now -and $now.key -eq $t.key)   # a running window may write its own copy back; re-apply if so
   }
   $from = $(if ($cur) { $cur.label } else { '?' })
-  Note "switch $from -> $($t.label) ok=$ok"
-  if ($ok) { "switched: $from -> $($t.label)" } else { "credentials switched to $($t.label), but .claude.json keeps reverting (a running window rewrites it)"; exit 2 }
+  # 12-01 fix: check that the login put in place still works before anything runs on it
+  $chk = Test-Login
+  if ($chk -eq 'auth') {
+    $back = $false
+    if ($cur -and $prevCred -and $prevAcc) {
+      Write-Atomic $CRED (Set-Obj (Read-Text $CRED) 'claudeAiOauth' $prevCred); Write-Atomic $CONF (Set-Obj (Read-Text $CONF) 'oauthAccount' $prevAcc)
+      Write-Owner $cur 'restored'; $back = $true
+    }
+    Set-Relogin $t.key $true
+    Note "switch $from -> $($t.label) FAILED check=auth: the saved login of $($t.label) no longer works (log it in again: + account); $(if ($back) { "restored $from" } else { 'nothing to restore' })"
+    Alert "switch to $($t.label) failed: its saved login no longer works (log it in again with + account). $(if ($back) { "Restored $from." } else { '' })"
+    "not switched: the saved login of $($t.label) no longer works (log it in again); $(if ($back) { "restored $from" } else { 'nothing to restore' })"; exit 5
+  }
+  Set-Relogin $t.key $false
+  Note "switch $from -> $($t.label) ok=$ok check=$chk"
+  if ($ok) { "switched: $from -> $($t.label) (login check: $chk)" } else { "credentials switched to $($t.label), but .claude.json keeps reverting (a running window rewrites it)"; exit 2 }
   exit 0
 }
 
@@ -214,7 +367,7 @@ if ($Remove) {
   $slots = @(Slots); $t = @($slots | Where-Object { $_.label -eq $Remove -or $_.key -eq $Remove })
   if ($t.Count -ne 1) { throw "no saved account named '$Remove' (saved: $(($slots | ForEach-Object { $_.label }) -join ', '))" }
   $t = $t[0]
-  $cur = Active; if ($cur -and $cur.key -eq $t.key) { Note "remove $($t.label) refused: it is the active login"; "not removed: $($t.label) is the active login; switch to another account first"; exit 4 }
+  $cur = (Live-Owner).id; if ($cur -and $cur.key -eq $t.key) { Note "remove $($t.label) refused: it is the active login"; "not removed: $($t.label) is the active login; switch to another account first"; exit 4 }
   # Chinese, with the account's facts and what Yes does / does not touch
   $isProt = $false; $pf = Join-Path $ACCDIR 'protected.cfg'
   if ([IO.File]::Exists($pf)) { $pl = @([IO.File]::ReadAllLines($pf, $U8) | ForEach-Object { ($_ -replace '#.*$', '').Trim() }); $isProt = ($pl -contains $t.label -or $pl -contains $t.key) }
@@ -225,7 +378,7 @@ if ($Remove) {
   if ($isProt) { $msgL += $ZH.rmProt }
   $msgL += @('', $ZH.rmDo, $ZH.rmDo1, $ZH.rmDo2, $ZH.rmDo3, '', $ZH.rmKeep, ($ZH.rmKeep1 -f $curL), $ZH.rmKeep2, '', $ZH.rmBack)
   if (-not (Ask-User ($ZH.rmTitle -f $t.label) ($msgL -join "`r`n"))) { Note "remove $($t.label) cancelled: user said No"; "not removed: the user did not confirm"; exit 3 }
-  $cur = Active; if ($cur -and $cur.key -eq $t.key) { Note "remove $($t.label) refused: it became the active login"; "not removed: $($t.label) became the active login"; exit 4 }
+  $cur = (Live-Owner).id; if ($cur -and $cur.key -eq $t.key) { Note "remove $($t.label) refused: it became the active login"; "not removed: $($t.label) became the active login"; exit 4 }
   $vroot = [IO.Path]::GetFullPath($VAULT).TrimEnd('\') + '\'; $full = [IO.Path]::GetFullPath($t.dir)
   if (-not $full.StartsWith($vroot, [StringComparison]::OrdinalIgnoreCase) -or (Split-Path $full -Leaf) -ne $t.key) { throw "slot path $full does not look like a slot; nothing removed" }
   [IO.Directory]::Delete($full, $true)
@@ -239,7 +392,7 @@ if ($Remove) {
     }
     if (($new -join "`n") -ne ($old -join "`n")) { Write-Atomic $f (($new -join "`r`n") + "`r`n"); $done += 'auto.cfg' }
   }
-  foreach ($n in 'protected.cfg', 'blocked.cfg') {   # protected: one name per line (comments kept); blocked: key=epoch
+  foreach ($n in 'protected.cfg', 'blocked.cfg', 'relogin.cfg') {   # protected: one name per line (comments kept); blocked / relogin: key=epoch
     $f = Join-Path $ACCDIR $n; if (-not [IO.File]::Exists($f)) { continue }
     $old = [IO.File]::ReadAllLines($f, $U8)
     $new = @($old | Where-Object { $v = ($_ -replace '#.*$', '').Trim(); $i = $v.IndexOf('='); if ($i -gt 0) { $v = $v.Substring(0, $i).Trim() }; -not ($v -and $names -contains $v) })
@@ -253,7 +406,8 @@ if ($Remove) {
 }
 
 # default: -List
-$cur = Active; $slots = @(Slots)
-if ($cur) { "active: $($cur.label) ($($cur.key))" } else { 'active: none' }
+$lo = Live-Owner; $cur = $lo.id; $slots = @(Slots); $rl = Read-Kv $RELOGF
+if ($cur) { "active: $($cur.label) ($($cur.key))$(if ($lo.how -eq 'conf-reverted') { "   [.claude.json says $($lo.conf.label): rewritten by a running window]" } elseif ($lo.how -eq 'user-login') { '   [/login typed in a window; -Sync adopts it]' })" } else { 'active: none' }
+foreach ($k in $rl.Keys) { $sl = @($slots | Where-Object { $_.key -eq $k })[0]; "needs login again: $(if ($sl) { $sl.label } else { $k }) ($k): the saved login cannot be used; log it in again with + account" }
 if (-not $slots.Count) { 'no saved accounts yet (run -Save)' }
 foreach ($s in ($slots | Sort-Object label)) { '{0} {1,-16} {2}  saved {3:MM-dd HH:mm}' -f $(if ($cur -and $cur.key -eq $s.key) { '*' } else { ' ' }), $s.label, $s.key, $s.saved }

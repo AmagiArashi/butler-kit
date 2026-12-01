@@ -88,6 +88,12 @@ function Get-CodexUsage {
 }
 
 function Get-ClaudeIdentity {
+  # 12-01 fix: the recorded owner of the live login (butler-account.ps1 -Switch / -Sync) first; .claude.json can be rewritten by a
+  # running window, and figures saved under the name it shows end up on the wrong account
+  try {
+    $of = "$LIVE\accounts\live-owner.cfg"
+    if ([IO.File]::Exists($of)) { $ot = [IO.File]::ReadAllText($of); $k = [regex]::Match($ot, '(?m)^key=(\S+)').Groups[1].Value; $lb = [regex]::Match($ot, '(?m)^label=(\S+)').Groups[1].Value; if ($k) { return @{ key = $k; label = $(if ($lb) { $lb } else { $k }) } } }
+  } catch {}
   try {
     $raw = [IO.File]::ReadAllText($BUTLER.claude_json)
     $m = [regex]::Match($raw, '"oauthAccount"\s*:\s*\{[^}]*\}'); if (-not $m.Success) { return $null }

@@ -36,6 +36,10 @@
 |---|---|---|
 | `accounts\auto.cfg` | setup / 控制台 | `enabled=0|1`、`threshold=N`;控制台底部「自動切換」點一下就切換 |
 | `accounts\protected.cfg` | setup / 控制台 | 特殊帳號名單,一行一個 |
+| `accounts\live-owner.cfg` | `butler-account.ps1`(切換 / 每 5 分鐘同步) | 目前登入是哪個帳號的(`key`、`label`、`at`、`how`)。控制台、用量、自動切換都先看它,不看 `.claude.json`(開著的視窗可能把舊帳號寫回去)。不用手改 |
+| `accounts\relogin.cfg` | `butler-account.ps1` | `key=時間`:存的登入已經失效的帳號。自動切換跳過、手動切換拒絕;用「+ 帳號」重新登入匯入後自動清掉 |
+| `accounts\account-alert.txt` | `butler-account.ps1` | `時間\|內容`:要你馬上知道的事(切換檢查失敗已換回、共用登入變成沒核准的特殊帳號)。控制台有新內容就跳紅字一次 |
+| `accounts\switch.log` | `butler-account.ps1` / 控制台 | 切換、同步、接續通知的紀錄 |
 | `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,見 [addon-slack](../how-to/addon-slack.md) |
 | `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
 | `mgr-wake.cfg` | 你(選填) | `enabled=off` 關掉「有新報告 / request 就叫醒管家」(預設開)。管家自己的背景監看已經提醒過的檔不會再叫 |
