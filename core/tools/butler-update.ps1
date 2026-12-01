@@ -8,7 +8,11 @@
 #                -> setup.ps1 -Yes -> doctor. setup fails -> copy the backup back and run setup again.
 #   Download or check failures change nothing. personal\, coordination\, tasks\, reports\ and the task boards are never touched
 #   (they are not in the zip / not in git).
-# Progress and result: coordination\live\update-run.json (state = running | ok | failed | nothing); full log in tmp\update-<time>.log.
+# Progress and result: coordination\live\update-run.json; full log in tmp\update-<time>.log.
+#   state   = running | ok | warn | failed | nothing
+#   outcome = updated (new version in place) | unchanged (nothing was touched) | rolledback (old version back, checked)
+#             | rollback_failed (going back did not work: the install is in an unknown state)
+#   issues  = health-check FAIL lines. They never undo an update: state=warn means "new version in place, these need fixing".
 # update_install=off in personal\butler.cfg disables it.
 # Saved as UTF-8 WITH BOM (PowerShell 5.1).
 param([string]$ApiBase = '', [switch]$Print)
@@ -21,7 +25,7 @@ $Stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 $RunF = Join-Path $PM 'coordination\live\update-run.json'
 $LogDir = Join-Path $PM 'tmp'; if (-not (Test-Path $LogDir)) { [void](New-Item -ItemType Directory -Path $LogDir -Force) }
 $Log = Join-Path $LogDir "update-$Stamp.log"
-$R = [ordered]@{ state = 'running'; step = ''; message = ''; source = ''; from = ''; to = ''; backup = ''; log = $Log; at = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+$R = [ordered]@{ state = 'running'; outcome = 'unchanged'; step = ''; message = ''; issues = @(); source = ''; from = ''; to = ''; backup = ''; log = $Log; at = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 
 function Save-Run { try { $d = Split-Path $RunF -Parent; if (-not (Test-Path $d)) { [void](New-Item -ItemType Directory -Path $d -Force) }; [IO.File]::WriteAllText("$RunF.tmp", ($R | ConvertTo-Json -Compress), $U8); Move-Item -LiteralPath "$RunF.tmp" -Destination $RunF -Force } catch {} }
 function Log([string]$s) { $line = "$((Get-Date).ToString('HH:mm:ss')) $s"; try { [IO.File]::AppendAllText($Log, $line + "`r`n", $U8) } catch {}; if ($Print) { Write-Host $line } }   # Write-Host, not Write-Output: output inside a function becomes its return value (Run-Ps returned "log lines + exit code" and every -Print update was judged failed)
@@ -34,7 +38,7 @@ function To-Ver([string]$s) { $m = [regex]::Match([string]$s, '(\d+)\.(\d+)\.(\d
 function Run-Ps([string]$file, [string[]]$a) {
   $ErrorActionPreference = 'Continue'
   $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file @a 2>&1 | ForEach-Object { "$_" } | Out-String
-  $code = $LASTEXITCODE; Log $out.TrimEnd(); return $code
+  $code = $LASTEXITCODE; Log $out.TrimEnd(); $script:LastOut = $out; return $code
 }
 function Run-Git([string[]]$a) {
   $ErrorActionPreference = 'Continue'
@@ -42,12 +46,25 @@ function Run-Git([string[]]$a) {
   $out = & git.exe -C $PM @a 2>&1 | ForEach-Object { "$_" } | Out-String
   $code = $LASTEXITCODE; Log "git $($a -join ' ') -> $code`r`n$($out.TrimEnd())"; return @{ code = $code; out = $out.Trim() }
 }
+# setup failing = the new version is not usable -> caller goes back. Health-check FAIL lines are recorded in $R.issues
+# but do not undo the update (the new files are in place and installed; e.g. another tool owning the status line is a
+# problem to fix, not a reason to go back).
 function Setup-And-Doctor {
   Step '重新安裝(setup.ps1)'
   $c = Run-Ps (Join-Path $PM 'setup.ps1') @('-Yes'); if ($c -ne 0) { return "setup.ps1 結束碼 $c" }
   Step '健檢(setup.ps1 -Doctor)'
-  $c = Run-Ps (Join-Path $PM 'setup.ps1') @('-Doctor'); if ($c -ne 0) { return '健檢有 FAIL' }
+  $c = Run-Ps (Join-Path $PM 'setup.ps1') @('-Doctor')
+  if ($c -ne 0) {
+    $R.issues = @(([string]$script:LastOut -split "`r?`n") | Where-Object { $_ -match '^\s*FAIL\s+\S' } | ForEach-Object { ($_.Trim() -replace '^FAIL\s+', '' -replace '\s{2,}', ':') })
+    if (-not $R.issues.Count) { $R.issues = @("健檢結束碼 $c(看紀錄)") }
+  }
   return ''
+}
+# final message once the new version is in place
+function Done-Updated([string]$msg) {
+  $R.outcome = 'updated'
+  if ($R.issues.Count) { Done 'warn' "$msg 但健檢發現 $($R.issues.Count) 個要修的地方(新版已經裝好,不用退回):$($R.issues -join ';')" }
+  Done 'ok' $msg
 }
 
 if ($BUTLER.update_install -eq 'off') { Done 'failed' '一鍵更新已關閉(personal\butler.cfg 的 update_install=off)。' }
@@ -70,15 +87,22 @@ if (Test-Path (Join-Path $PM '.git')) {
   $R.to = Kit-Version $PM
   if ($new -eq $old) { Done 'nothing' "已經是最新版($($R.from))。" }
   $R.backup = "git commit $old"
+  $R.outcome = 'updated'
   $err = Setup-And-Doctor
   if ($err) {
-    if ($err -eq '健檢有 FAIL') { Done 'failed' "已更新到 $($R.to),但健檢有 FAIL;程式檔是新版。詳見 log。要退回舊版:在 butler-kit 資料夾跑 git checkout $old 再跑 setup.ps1。" }
     Step '更新失敗,退回舊版'
-    $b = Run-Git @('reset', '--keep', $old)
-    if ($b.code -eq 0) { [void](Run-Ps (Join-Path $PM 'setup.ps1') @('-Yes')) }
-    Done 'failed' "重新安裝失敗($err),已退回原本的版本 $($R.from)(commit $old)。詳見 log。"
+    # report "went back" only after checking it: HEAD is the old commit again, VERSION matches, and the old setup ran clean
+    $b = Run-Git @('reset', '--keep', $old); $sc = -1
+    if ($b.code -eq 0) { $sc = Run-Ps (Join-Path $PM 'setup.ps1') @('-Yes') }
+    $head = (Run-Git @('rev-parse', 'HEAD')).out
+    if ($b.code -eq 0 -and $head -eq $old -and $sc -eq 0 -and (Kit-Version $PM) -eq $R.from) {
+      $R.outcome = 'rolledback'; Done 'failed' "重新安裝失敗($err)。已退回原本的版本 $($R.from),並確認退回成功。詳見紀錄。"
+    }
+    $R.outcome = 'rollback_failed'
+    $why = $(if ($b.code -ne 0) { "git reset 沒有成功:$(($b.out -split "`n")[-1])" } elseif ($head -ne $old) { '退回後版本還不是原本那一版' } else { "舊版重新安裝結束碼 $sc" })
+    Done 'failed' "重新安裝失敗($err),而且退回舊版也沒有成功($why)。現在的安裝狀態不確定。修法:在 butler-kit 資料夾跑 git reset --keep $old,再跑 setup.ps1;或請$($MgrName)看紀錄。"
   }
-  Done 'ok' "已從 $($R.from) 更新到 $($R.to)。"
+  Done-Updated "已從 $($R.from) 更新到 $($R.to)。"
 }
 
 # ---------------- zip install ----------------
@@ -126,15 +150,22 @@ try {
   $R.backup = $bk; Save-Run
   Step "放入 v$ver 的檔案"
   $err = ''
+  $R.outcome = 'updated'
   try { foreach ($it in $items) { Copy-Item $it.FullName $PM -Recurse -Force } } catch { $err = "複製新檔失敗:$($_.Exception.Message)" }
   if (-not $err) { $err = Setup-And-Doctor }
   if ($err) {
-    if ($err -eq '健檢有 FAIL') { Done 'failed' "已更新到 $ver,但健檢有 FAIL;詳見 log。要退回舊版:把 $bk 裡的檔案複製回 butler-kit 資料夾,再跑 setup.ps1。" }
     Step '更新失敗,用備份還原'
-    try { foreach ($b in @(Get-ChildItem $bk -Force)) { Copy-Item $b.FullName $PM -Recurse -Force }; [void](Run-Ps (Join-Path $PM 'setup.ps1') @('-Yes')); $rb = '已用備份還原成原本的版本' } catch { $rb = "自動還原也失敗($($_.Exception.Message));請把 $bk 裡的檔案複製回 butler-kit 資料夾再跑 setup.ps1" }
-    Done 'failed' "$err;$rb。備份在 $bk,詳見 log。"
+    # report "restored" only after checking it: VERSION is the old one again and the old setup ran clean
+    $why = ''; $sc = -1
+    try { foreach ($b in @(Get-ChildItem $bk -Force)) { Copy-Item $b.FullName $PM -Recurse -Force }; $sc = Run-Ps (Join-Path $PM 'setup.ps1') @('-Yes') } catch { $why = "複製備份失敗:$($_.Exception.Message)" }
+    if (-not $why -and $sc -eq 0 -and (Kit-Version $PM) -eq $R.from) {
+      $R.outcome = 'rolledback'; Done 'failed' "$err。已用備份還原成原本的版本 $($R.from),並確認還原成功。備份在 $bk,詳見紀錄。"
+    }
+    if (-not $why) { $why = $(if ($sc -ne 0) { "舊版重新安裝結束碼 $sc" } else { "還原後版本是 $(Kit-Version $PM),不是 $($R.from)" }) }
+    $R.outcome = 'rollback_failed'
+    Done 'failed' "$err,而且自動還原也沒有成功($why)。現在的安裝狀態不確定。修法:把 $bk 裡的檔案複製回 butler-kit 資料夾,再跑 setup.ps1;或請$($MgrName)看紀錄。"
   }
-  Done 'ok' "已從 $($R.from) 更新到 $ver。舊檔備份在 $bk。"
+  Done-Updated "已從 $($R.from) 更新到 $ver。舊檔備份在 $bk。"
 } finally {
   try { Remove-Item -LiteralPath $work -Recurse -Force } catch {}
 }
