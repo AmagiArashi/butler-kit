@@ -90,7 +90,9 @@ function Btn($text, $click, $primary = $false, $size = 11) {
   $b.Add_MouseLeftButtonDown({ param($sender, $e) $e.Handled = $true }.GetNewClosure())
   $b.Add_MouseLeftButtonUp({ param($sender, $e) $e.Handled = $true; try { & $click } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure()); return $b
 }
-function Flash($text, $bad = $false) { $script:flash = $text; $script:flashAt = Get-Date; $script:flashBad = $bad; if ($Msg) { $Msg.Text = $text; $Msg.Foreground = (Br $(if ($bad) { $C.crit } else { $C.ok })) } }
+function Flash($text, $bad = $false) { $script:flash = $text; $script:flashAt = Get-Date; $script:flashBad = $bad
+  if ($bad) { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) msg: $text`r`n", $U8) } catch {} }   # red messages vanish after 40 s; keep them for later checks
+  if ($Msg) { $Msg.Text = $text; $Msg.Foreground = (Br $(if ($bad) { $C.crit } else { $C.ok })) } }
 
 # ---- the three actions ----
 function FocusTry($hwnd) {   # Windows sometimes refuses the first SetForegroundWindow; one retry fixes most cases
