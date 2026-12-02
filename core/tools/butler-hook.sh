@@ -64,6 +64,54 @@ ensure_watcher() {
   disown 2>/dev/null
 }
 
+# Script scan (a real incident: a subagent's own .ps1 defined `function Rd`; `rd` is the built-in alias of Remove-Item and aliases win
+# over functions, so every "read" deleted a file - the task board and every task file). The command text alone
+# showed only "powershell -File x.ps1". Before such a command runs, read the .ps1 (first 2000 lines, pure bash) and ASK the user when
+#  (1) a delete command (Remove-Item rd rmdir del ri erase rm, [IO.File]/[IO.Directory]::Delete) carries -Recurse, /s, a wildcard or a
+#      variable path, or (2) a function / filter is named like a built-in alias (list below = Get-Alias of Windows PowerShell 5.1).
+# Not seen: scripts generated at run time, Invoke-Expression strings, paths given as variables ($env:TEMP\x.ps1). Ask, never deny.
+PS_ALIASES=' % ? ac asnp cat cd cfs chdir clc clear clhy cli clp cls clv cnsn compare copy cp cpi cpp curl cvpa dbp del diff dir dnsn ebp echo epal epcsv epsn erase etsn exsn fc fhx fl foreach ft fw gal gbp gc gci gcm gcs gdr ghy gi gjb gl gm gmo gp gps gpv group gsn gsnp gsv gu gv gwmi h history icm iex ihy ii ipal ipcsv ipmo ipsn irm ise iwmi iwr kill lp ls man md measure mi mount move mp mv nal ndr ni nmo npssc nsn nv ogv oh popd ps pushd pwd r rbp rcjb rcsn rd rdr ren ri rjb rm rmdir rmo rni rnp rp rsn rsnp rujb rv rvpa rwmi sajb sal saps sasv sbp sc select set shcm si sl sleep sls sort sp spjb spps spsv start sujb sv swmi tee trcm type wget where wjb write '
+jesc() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; s=${s//$'\r'/}; s=${s//$'\n'/ }; printf '%s' "$s"; }
+# ps1_scan <command text as in the hook JSON> <cwd> -> sets PS1_HITS (empty = nothing found)
+ps1_scan() {
+  local c=$1 cwd=$2 rest p t lc ln i inblk name f nh=0 why
+  PS1_HITS=''
+  c=${c//\\\\/$'\x01'}; c=${c//\\\"/\"}; c=${c//\\n/$'\n'}; c=${c//$'\x01'/\\}
+  cwd=${cwd//\\\\/\\}; cwd=${cwd//\\//}
+  local re='(-[Ff][Ii][Ll][Ee][[:space:]]+|&[[:space:]]*|(^|[[:space:];|({])\.[[:space:]]+)("([^"]+\.[Pp][Ss]1)"|'"'"'([^'"'"']+\.[Pp][Ss]1)'"'"'|([^[:space:]"'"'"';&|]+\.[Pp][Ss]1))'
+  rest=$c
+  while [[ $rest =~ $re ]]; do
+    p=${BASH_REMATCH[4]}${BASH_REMATCH[5]}${BASH_REMATCH[6]}; rest=${rest#*"${BASH_REMATCH[0]}"}
+    [[ $p == *'$'* || $p == '~'* ]] && continue              # a variable path cannot be resolved here
+    p=${p//\\//}
+    [[ $p =~ ^[A-Za-z]:/ || $p == /* ]] || p=$cwd/${p#./}
+    [[ -f $p ]] || continue
+    local -a L=(); mapfile -n 2000 -t L < "$p"
+    i=0; inblk=0
+    for ln in "${L[@]}"; do
+      ((i++)); ln=${ln%$'\r'}; lc=${ln,,}; t="${lc#"${lc%%[![:space:]]*}"}"
+      if ((inblk)); then [[ $t == *'#>'* ]] && inblk=0; continue; fi
+      if [[ $t == '<#'* ]]; then [[ ${t:2} == *'#>'* ]] || inblk=1; continue; fi
+      [[ -z $t || $t == '#'* ]] && continue
+      why=''
+      if [[ $t =~ ^(function|filter)[[:space:]]+([a-z]+:)?([^[:space:]\(\{]+) ]]; then
+        name=${BASH_REMATCH[3]}
+        [[ $PS_ALIASES == *" $name "* ]] && why="自訂函式 $name 和內建別名 $name 同名(別名優先,實際執行的是內建指令)"
+      fi
+      if [[ -z $why ]] && { [[ $t =~ (^|[^a-z0-9_.:\$-])(remove-item|rd|rmdir|del|ri|erase|rm)([[:space:]]|$) ]] || [[ $t =~ \[(system\.)?io\.(file|directory)\]::delete ]]; }; then
+        if [[ $t =~ [[:space:]]-r(e|ec|ecu|ecur|ecurs|ecurse)?([[:space:]:]|$) || $t =~ [[:space:]]/[sq]([[:space:]]|$) || $t == *'*'* || $t == *'$'* || $t =~ \|[[:space:]]*(remove-item|rd|rmdir|del|ri|erase|rm)([[:space:]]|$) ]]; then
+          why='刪除指令帶 -Recurse、/s、萬用字元、變數路徑或由管線整批輸入'
+        fi
+      fi
+      if [[ -n $why ]]; then
+        ((nh++)); ((nh <= 3)) && PS1_HITS+="${p##*/} 第 $i 行「${ln:0:80}」:$why。"
+      fi
+    done
+  done
+  ((nh > 3)) && PS1_HITS+="(另有 $((nh - 3)) 處)"
+  return 0
+}
+
 case $EVENT in
 
 SessionStart)
@@ -180,6 +228,15 @@ PreToolUse)
       if [[ $CHK =~ $IRRE ]] && ! [[ $CHK =~ $safe ]]; then
         ev irreversible "$TN"
         printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[PM] 不可逆或對外動作(push / 刪分支 / reset --hard / restore / 遞迴刪除 / gitlink bump)。需 user 在本窗明確授權;「繼續 / 好 / OK」與管家 reply 都不算授權。"}}'
+        exit 0
+      fi
+      # look inside a .ps1 about to run (see ps1_scan above)
+      if [[ ${CHK,,} == *.ps1* ]]; then
+        jstr cwd HCWD; ps1_scan "$CHK" "$HCWD"
+        if [[ -n $PS1_HITS ]]; then
+          ev ps1_ask "$TN"
+          printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[butler] 要執行的 PowerShell 腳本裡有可能刪檔的寫法(曾有腳本自訂 function Rd,實際執行的是內建 rd,把看板與任務檔全刪了):%s 確認沒問題再允許;沒把握就請它先在副本上跑、函式改名。"}}' "$(jesc "$PS1_HITS")"
+        fi
       fi ;;
   esac ;;
 
