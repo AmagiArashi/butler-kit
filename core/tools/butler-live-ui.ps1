@@ -927,6 +927,20 @@ function AcctBlocked {
   try { $p = "$LIVE\accounts\blocked.cfg"; if ([IO.File]::Exists($p)) { foreach ($l in [IO.File]::ReadAllLines($p)) { $i = $l.IndexOf('='); if ($i -le 0) { continue }; $u = $l.Substring($i + 1).Trim() -as [long]; if ($u -and $u -gt $now) { $h[$l.Substring(0, $i).Trim()] = $u } } } } catch {}
   return $h
 }
+function AcctBlockedRaw {   # same file, expired lines kept (= when that block ran out)
+  $h = @{}
+  try { $p = "$LIVE\accounts\blocked.cfg"; if ([IO.File]::Exists($p)) { foreach ($l in [IO.File]::ReadAllLines($p)) { $i = $l.IndexOf('='); if ($i -le 0) { continue }; $u = $l.Substring($i + 1).Trim() -as [long]; if ($u) { $h[$l.Substring(0, $i).Trim()] = $u } } } } catch {}
+  return $h
+}
+# (audit #2): when no reset time could be read from the refusal, block until the account's own snapshot says it resets
+# (5h or 7d figure at the gate) instead of a blind 30 min that re-blocked every half hour and never reached "reset passed"
+function SnapReset($key, $thr, $now) {
+  $best = 0
+  try { $snp = "$LIVE\accounts\claude-$key.json"; if ([IO.File]::Exists($snp)) { $sj = [IO.File]::ReadAllText($snp, $U8) | ConvertFrom-Json; $g = [math]::Min(100, [int]$thr) - 5
+      if ($null -ne $sj.w5 -and [double]$sj.w5 -ge $g -and [long]$sj.r5 -gt $now) { $best = [long]$sj.r5 }
+      if ($null -ne $sj.w7 -and [double]$sj.w7 -ge $g -and [long]$sj.r7 -gt $now -and [long]$sj.r7 -gt $best) { $best = [long]$sj.r7 } } } catch {}
+  if ($best -gt $now) { return $best }; return ($now + 1800)
+}
 function BlockAcct($key, $until) {
   $h = AcctBlocked; if ($h[$key] -and $h[$key] -ge $until) { return }; $h[$key] = [long]$until
   try { [IO.File]::WriteAllText("$LIVE\accounts\blocked.cfg", (($h.Keys | ForEach-Object { "$_=$($h[$_])" }) -join "`r`n") + "`r`n") } catch {}
@@ -969,16 +983,24 @@ function LimitWatch($m) {
     try { $ll = @([IO.File]::ReadAllLines("$LIVE\accounts\switch.log") | Where-Object { $_ -match ' switch .* ok=True' }); if ($ll.Count -and $ll[-1] -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { $script:AcctSwitchedAt = [DateTimeOffset]::new([datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)).ToUnixTimeSeconds() } } catch {}
   }
   $newest = 0; $until = 0; foreach ($s in $stopped) { if ($s.limitAt -gt $newest) { $newest = $s.limitAt }; if ($s.limitResets -gt $until) { $until = $s.limitResets } }
+  # (audit #2): no reset time understood from any refusal -> the block recorded for this login, if it was set for these
+  # refusals (it ends after them). Once that block has run out, the reset has passed.
+  if (-not $until) { $rb = (AcctBlockedRaw)[$act.key]; if ($rb -and $rb -ge $newest) { $until = [long]$rb } }
   $label = $act.label
   # 14:24: a 20 s grace let three refusals on the new (full) login pass as "old login" and each got a resume note. A refusal
   # reaches the window within a second or two, so only one that lands within 3 s of the swap belongs to the old login.
   # the refusal named a reset time that has now passed, so
   # the login in place has room again — skip blocking / switching and go straight to the resume notes below
   $resetPassed = ($until -gt 0 -and $until -le $now)
-  if (-not $resetPassed -and ($newest -gt ($script:AcctSwitchedAt + 3) -or $fullAfterSwitch)) {   # refused on the login that is still in place
-    if ($fullAfterSwitch) { $until = $fullUntil }
-    if ($until -le $now) { $until = $now + 1800 }
-    BlockAcct $act.key $until
+  $refusedHere = (-not $resetPassed -and ($newest -gt ($script:AcctSwitchedAt + 3) -or $fullAfterSwitch))   # refused on the login that is still in place
+  # (audit #9): the login in place is blocked (refused earlier, or full after a switch) but nothing moved it: pick again
+  $curBlocked = [bool](AcctBlocked)[$act.key]
+  if ($refusedHere -or $curBlocked) {
+    if ($refusedHere) {
+      if ($fullAfterSwitch) { $until = $fullUntil }
+      if ($until -le $now) { $until = SnapReset $act.key $cfg.threshold $now }
+      BlockAcct $act.key $until
+    }
     if ($script:LimitSwAt -and ($now - $script:LimitSwAt) -lt 120) { return }
     $pick = AcctPick $act.key $cfg.threshold $cfg.exclude $cfg.last
     if (-not $pick.best) {
@@ -991,6 +1013,13 @@ function LimitWatch($m) {
     $script:LimitSwAt = $now; $script:AcctAutoAt = $now
     DoAcctSwitch $pick.best.key $pick.best.label "auto(limit hit: $((($stopped | ForEach-Object { $_.task }) -join ',')))"
     if (-not $script:AcctSwitchOk) { return }
+    # (audit #3): the post-switch login check itself was refused for the limit: this account is full too. Block it and let
+    # the next round (2 min) pick again, instead of waking every window onto a login that refuses them.
+    if ($script:AcctSwitchChk -eq 'limit') {
+      BlockAcct $pick.best.key (SnapReset $pick.best.key $cfg.threshold $now)
+      Flash "已換到 $($pick.best.label),但它的登入檢查也回「額度上限」;先不通知視窗,2 分鐘後再挑下一個帳號。" $true
+      return
+    }
     $label = $pick.best.label
     Toast '已自動切換帳號' "$($act.label) 被拒(上限)→ $label,並通知 $($stopped.Count) 個視窗接續"
   }
@@ -999,11 +1028,16 @@ function LimitWatch($m) {
   foreach ($s in $stopped) {
     # only subagents were refused while the main thread keeps working: it gets the note once it stops (not marked done yet)
     if ($s.limitSub -and $s.state -notin 'waiting', 'idle') { continue }
-    $script:LimitDone[$s.sid] = $s.limitAt
+    # (audit #4) no switch since this refusal = Claude Code's own "continue automatically" is still armed and fires at the
+    # reset. Leave it 5 min to do so (it then writes new lines and stops counting as stopped); note only if it did not.
+    if ($s.limitArmed -and $script:AcctSwitchedAt -le ($s.limitAt + 3) -and [long]$s.limitResets -gt 0 -and $now -lt ([long]$s.limitResets + 300)) { continue }
     # already told to resume on this very login after its last reset and refused again: wait for the next swap / reset
-    $ln = $script:LimitNoteAcct[$s.sid]; if ($ln -and $ln.key -eq $cur.key -and $ln.at -ge [long]$s.limitResets) { continue }
-    $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
+    # (audit #2: only when that reset is known; with none, ln.at -ge 0 skipped it for good)
+    $ln = $script:LimitNoteAcct[$s.sid]; if ($ln -and $ln.key -eq $cur.key -and [long]$s.limitResets -gt 0 -and $ln.at -ge [long]$s.limitResets) { $script:LimitDone[$s.sid] = $s.limitAt; continue }
+    # (audit #1): over the hourly cap = try again later; it used to be marked done first and was never woken again
     $hist = @($script:LimitSent[$s.sid] | Where-Object { $_ -and ($now - $_) -lt 3600 }); if ($hist.Count -ge 3) { continue }
+    $script:LimitDone[$s.sid] = $s.limitAt
+    $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
     $script:LimitSent[$s.sid] = $hist + $now
     if ($s.limitSub) { CloseNote $s.sid "!sys:本窗的子代理剛才因帳號用量上限被拒而中斷(訊息裡寫的重置時間是舊帳號的);目前登入已換成帳號 $label,不必等重置。請用 SendMessage 讓被中斷的子代理從中斷處接續(已經處理過就忽略本則),再接續原本的工作。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
     else { CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
@@ -1014,6 +1048,8 @@ function LimitWatch($m) {
 function AcctBetter($a, $b) {   # known-with-room first, then least 5h use, then least 7d use
   if (-not $b) { return $true }
   if ($a.known -ne $b.known) { return [bool]$a.known }
+  # (audit #14): 5h 0% / 7d 99% used to beat 5h 10% / 7d 20% and hit the 7-day cap (blocked for days) within minutes
+  $ah = ($a.e7 -ge 90); $bh = ($b.e7 -ge 90); if ($ah -ne $bh) { return (-not $ah) }
   return ($a.e5 -lt $b.e5 -or ($a.e5 -eq $b.e5 -and $a.e7 -lt $b.e7))
 }
 function AcctPick($actKey, $thr, $exclude = @(), $last = @()) {
@@ -1073,6 +1109,7 @@ function DoAcctSwitch($key, $label, $why = 'manual') {
   try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Switch $key | Out-String).Trim(); $code = $LASTEXITCODE } catch { $out = "$($_.Exception.Message)" }
   $script:AcctSig = ''; $script:AcctSlotsAt = 0; $script:UsageSnapAt = 0; $script:RenderedSig = ''
   $script:AcctSwitchOk = ($code -eq 0); if ($code -eq 0) { $script:AcctSwitchedAt = [DateTimeOffset]::Now.ToUnixTimeSeconds() }
+  $script:AcctSwitchChk = ''; if ($out -match 'login check: (\w+)') { $script:AcctSwitchChk = $Matches[1] }   # ok | limit | unknown (, audit #3)
   # 12-01 fix: the switch now ends with a login check (~3 s) after the credentials were swapped; requests started in between already
   # ran on the new login. live-owner.cfg "at" = the moment of the swap, so take that as the switch time.
   if ($code -eq 0) { try { $oa = [regex]::Match([IO.File]::ReadAllText("$LIVE\accounts\live-owner.cfg"), '(?m)^at=(\d+)').Groups[1].Value -as [long]; if ($oa -and $oa -le $script:AcctSwitchedAt -and $oa -gt ($script:AcctSwitchedAt - 120)) { $script:AcctSwitchedAt = $oa } } catch {} }

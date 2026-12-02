@@ -67,6 +67,29 @@ function LatestMtime($dir, $pattern) { $m = 0; foreach ($fp in Files $dir $patte
 # a request refused for a usage / spend limit ends the turn with a
 # synthetic assistant entry carrying "apiError" in the transcript. No Stop hook fires, so hooks keep saying busy. Read the transcript
 # tail (cached by size+mtime): limit-stopped = the newest user/assistant entry is such an error. Any later prompt clears it by itself.
+# (audit #2, #12): one parser for every reset text. Seen in real transcripts: "at 7:30pm", "at 11am", "resets 6am",
+# "resets Dec 3, 6am", "resets Nov 26, 12am". A bare time already passed by < 10 min (local clock a little ahead) is "now", not tomorrow.
+# Returns local epoch, 0 = not understood.
+function ParseResetAt($txt, $base) {
+  try {
+    if (-not $base) { $base = NowEpoch }
+    $b = [DateTimeOffset]::FromUnixTimeSeconds([long]$base).ToLocalTime().DateTime
+    $mo = '(?<mon>Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(?<day>\d{1,2}),?\s+'
+    $m = [regex]::Match([string]$txt, "(?i)(?:at|resets?)\s+(?:$mo)?(?:at\s+)?(?<h>\d{1,2})(?::(?<mi>\d{2}))?\s*(?<ap>am|pm)")
+    if (-not $m.Success) { return 0 }
+    $h = [int]$m.Groups['h'].Value % 12; if ($m.Groups['ap'].Value -ieq 'pm') { $h += 12 }
+    $mi = $(if ($m.Groups['mi'].Success) { [int]$m.Groups['mi'].Value } else { 0 })
+    if ($m.Groups['mon'].Success) {
+      $mn = [array]::IndexOf(@('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), $m.Groups['mon'].Value.Substring(0, 3).ToLower()) + 1
+      $d = [datetime]::new($b.Year, $mn, [int]$m.Groups['day'].Value, $h, $mi, 0)
+      if ($d -lt $b.AddDays(-2)) { $d = $d.AddYears(1) }   # "Jan 2" read on Dec 30
+    } else {
+      $d = $b.Date.AddHours($h).AddMinutes($mi)
+      if ($d -le $b -and ($b - $d).TotalMinutes -gt 10) { $d = $d.AddDays(1) }
+    }
+    return [DateTimeOffset]::new($d).ToUnixTimeSeconds()
+  } catch { return 0 }
+}
 function TranscriptLimit($tp) {
   try {
     if (-not $script:tlCache) { $script:tlCache = @{} }
@@ -76,6 +99,10 @@ function TranscriptLimit($tp) {
     $fs = New-Object IO.FileStream($tp, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
     try { $n = [int][math]::Min([long]131072, $fs.Length); [void]$fs.Seek(-$n, [IO.SeekOrigin]::End); $buf = New-Object byte[] $n; while ($r -lt $n) { $k = $fs.Read($buf, $r, $n - $r); if ($k -le 0) { break }; $r += $k } } finally { $fs.Close() }
     $lines = [Text.Encoding]::UTF8.GetString($buf, 0, $r).Split("`n")
+    # (audit #4): Claude Code continues a window by itself at the reset ("Usage limit reset · Continuing automatically",
+    # 13 times in real transcripts) unless the login changed ("Automatic continue stopped"). armed = that self-continue is still on;
+    # LimitWatch then leaves the window to Claude Code at the reset instead of sending a second "carry on" note.
+    $acStopped = $false; $resumed = $false
     for ($i = $lines.Length - 1; $i -ge 1; $i--) {   # index 0 may be a cut line
       $l = $lines[$i]; if ($l.Length -lt 20) { continue }
       # 12-01 fix (windows that stopped a few seconds after an automatic switch got no resume note): Claude Code 2.1.33x ends the
@@ -86,12 +113,7 @@ function TranscriptLimit($tp) {
       if ($l.Contains('"subtype":"informational"')) {
         if ($l -match '"content":"(Usage limit reached[^"]{0,120})"') {
           $txt = $Matches[1]; $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
-          $rs = 0
-          if ($txt -match '(?i)at (\d{1,2})(?::(\d{2}))?\s*(am|pm)') {
-            try { $h = [int]$Matches[1] % 12; if ($Matches[3] -ieq 'pm') { $h += 12 }; $mi = $(if ($Matches[2]) { [int]$Matches[2] } else { 0 })
-              $base = [DateTimeOffset]::FromUnixTimeSeconds($(if ($at) { $at } else { NowEpoch })).ToLocalTime(); $d = $base.Date.AddHours($h).AddMinutes($mi); if ($d -le $base.DateTime) { $d = $d.AddDays(1) }
-              $rs = [DateTimeOffset]::new($d).ToUnixTimeSeconds() } catch {}
-          }
+          $rs = ParseResetAt $txt $at
           # the request that hit the limit went out on the login in place when it STARTED (a long answer can finish after a switch):
           # use the main-thread api-request just before this line, so LimitWatch blames the right account
           $req = 0
@@ -100,10 +122,12 @@ function TranscriptLimit($tp) {
             if ($lj.Contains('"type":"api-request"') -and $lj.Contains('"querySource":"repl_main_thread"') -and $lj -match '"timestamp":"([^"]+)"') { try { $req = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {}; break }
             if ($lj.Contains('"type":"user"') -and -not $lj.Contains('"tool_result"')) { break }   # a new prompt: no request found for this turn
           }
-          $val = @{ at = $(if ($req -gt 0 -and $req -le $at) { $req } else { $at }); seenAt = $at; err = 'usage_limit_reached'; text = $txt; resets = $rs }
+          $val = @{ at = $(if ($req -gt 0 -and $req -le $at) { $req } else { $at }); seenAt = $at; err = 'usage_limit_reached'; text = $txt; resets = $rs; armed = (-not $acStopped) }
           break
         }
-        continue   # other notices (incl. "Automatic continue stopped") never end the search
+        if ($l -match '"content":"Automatic continue stopped') { $acStopped = $true }
+        elseif ($l -match '"content":"Usage limit reset') { $resumed = $true; break }   # Claude Code already carried on by itself
+        continue   # other notices never end the search
       }
       $isA = $l.Contains('"type":"assistant"'); if (-not $isA -and -not $l.Contains('"type":"user"')) { continue }
       if ($isA -and $l -match '"apiError":"([^"]*)"') {
@@ -120,19 +144,14 @@ function TranscriptLimit($tp) {
     # "resets 6am" in their failure notices and stops to wait, though the main thread itself was never refused. The refusal is only visible as a queue-operation
     # "enqueue" line carrying the task-notification ("hit your 5-hour limit ... error type rate_limit"). Counts as a limit stop until the
     # window gets a new prompt (typed by the user or a console note: a "type":"user" line with plain-string content).
-    if (-not $val) {
+    if (-not $val -and -not $resumed) {
       for ($i = $lines.Length - 1; $i -ge 1; $i--) {
         $l = $lines[$i]; if ($l.Length -lt 20) { continue }
         if ($l.Contains('"type":"user"') -and $l -match '"role":"user","content":"') { break }
         if ($l.Contains('"type":"queue-operation"') -and $l.Contains('"operation":"enqueue"') -and $l.Contains('rate_limit') -and $l -match "hit your ([^`"\\]{0,60}?)limit([^`"\\]{0,60})") {
           $txt = "hit your $($Matches[1])limit$($Matches[2])"; $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
           if (-not $at -or ((NowEpoch) - $at) -gt 8 * 86400) { break }   # how long it stays relevant is decided in LoadSessions (6 h, or until its reset)
-          $rs = 0
-          if ($txt -match '(?i)resets (\d{1,2})(?::(\d{2}))?\s*(am|pm)') {
-            try { $h = [int]$Matches[1] % 12; if ($Matches[3] -ieq 'pm') { $h += 12 }; $mi = $(if ($Matches[2]) { [int]$Matches[2] } else { 0 })
-              $base = [DateTimeOffset]::FromUnixTimeSeconds($at).ToLocalTime(); $d = $base.Date.AddHours($h).AddMinutes($mi); if ($d -le $base.DateTime) { $d = $d.AddDays(1) }
-              $rs = [DateTimeOffset]::new($d).ToUnixTimeSeconds() } catch {}
-          }
+          $rs = ParseResetAt $txt $at
           $val = @{ at = $at; seenAt = $at; err = 'subagent_rate_limit'; text = "子代理被拒:$txt"; resets = $rs; sub = $true }
           break
         }
@@ -302,7 +321,7 @@ function LoadSessions {
       ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
-      limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub)
+      limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub); limitArmed = [bool]($lim -and $lim.armed)
       started = $startedAt; events = $events; actSrc = $actSrc  # 'cpu' when the state came from process-tree activity, not a hook
       level = $level; waitType = $waitType; waitMin = $waitMin; ageBucket = $ageBucket; unread = $unread; seenAt = $seenAt; lastNew = $lastNew; waitText = $waitText; dueAt = $dueAt; dueText = $dueText; extKind = $extKind   # + ⏳ 等時間 / 🔁 等 MCP
       notes = $(if ([IO.File]::Exists("$LIVE\$sid.note")) { @(ReadLinesShared "$LIVE\$sid.note" | Where-Object { $_ }) } else { @() })   # panel -> window notes, delivered by UserPromptSubmit hook
@@ -551,8 +570,12 @@ function Build {
     # every window rewrites its file each 30 s, an idle one with
     # the reading of its last request. Newest file alone therefore flips between old and new readings. Within one window (same reset
     # time) usage only grows, so among windows that share the reset time of the first hit the largest figure is the current one.
-    if ($s.rl5) { if (-not $rl5) { $rl5 = $s.rl5; $rl5Reset = $s.rl5Reset; $rl5RefAt = $s.rl5At } elseif ($rl5RefAt -and $s.rl5At -and [math]::Abs($rl5RefAt - $s.rl5At) -le 120 -and [double]$s.rl5 -gt [double]$rl5) { $rl5 = $s.rl5 } }
-    if ($s.rl7) { if (-not $rl7) { $rl7 = $s.rl7; $rl7Reset = $s.rl7Reset; $rl7RefAt = $s.rl7At } elseif ($rl7RefAt -and $s.rl7At -and [math]::Abs($rl7RefAt - $s.rl7At) -le 120 -and [double]$s.rl7 -gt [double]$rl7) { $rl7 = $s.rl7 } } }
+    # (audit #5) an idle window keeps reporting the reading of its last request; once that reading's reset time has passed
+    # it is history (the account has room again). AutoAcct at threshold 100 switched away from a just-reset account on such figures.
+    $nowR = NowEpoch; $v5 = $s.rl5; $v7 = $s.rl7
+    if ($s.rl5At -and [long]$s.rl5At -le $nowR) { $v5 = '' }; if ($s.rl7At -and [long]$s.rl7At -le $nowR) { $v7 = '' }
+    if ($v5) { if (-not $rl5) { $rl5 = $v5; $rl5Reset = $s.rl5Reset; $rl5RefAt = $s.rl5At } elseif ($rl5RefAt -and $s.rl5At -and [math]::Abs($rl5RefAt - $s.rl5At) -le 120 -and [double]$v5 -gt [double]$rl5) { $rl5 = $v5 } }
+    if ($v7) { if (-not $rl7) { $rl7 = $v7; $rl7Reset = $s.rl7Reset; $rl7RefAt = $s.rl7At } elseif ($rl7RefAt -and $s.rl7At -and [math]::Abs($rl7RefAt - $s.rl7At) -le 120 -and [double]$v7 -gt [double]$rl7) { $rl7 = $v7 } } }
   # schedule queue placeholder (future auto-dispatch): coordination/schedule/*.md, first line = text
   $schedule = @(); foreach ($fp in (Files "$PM\coordination\schedule" '*.md' | Sort-Object)) { $first = ''; try { $first = (ReadLinesShared $fp | Where-Object { $_.Trim() } | Select-Object -First 1) } catch {}; $schedule += [pscustomobject]@{ file = [IO.Path]::GetFileName($fp); text = ([string]$first -replace '^#+\s*', '') } }
   # coordination/previews/<T>-<n>.json, spec in that folder's README.md

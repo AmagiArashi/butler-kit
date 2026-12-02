@@ -34,6 +34,7 @@
 #   * account-alert.txt (epoch|text): something the user must see (the shared login became a protected account without the
 #     switch.log line "approved by user"; a switch failed the check). The console shows it in red once per change.
 #   * -Switch / -Sync / -Save take ~\.claude-accounts\_lock so only one of them touches the live login at a time.
+#     -Switch does not go ahead without the lock: exit 8 (a running -Sync could otherwise save the new login into the old slot).
 #   BUTLER_ACCT_PROBE=ok|auth|limit|skip overrides the check (fake-data tests only).
 param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect, [switch]$Sync)
 $ErrorActionPreference = 'Stop'
@@ -308,7 +309,10 @@ if ($Switch) {
   $t = $t[0]
   # 12-01 fix: a slot whose login failed the check (or is known to hold another account's login) is not put back until it is logged in again
   if ((Read-Kv $RELOGF).ContainsKey($t.key)) { Note "switch -> $($t.label) refused: listed in relogin.cfg (log it in again with + account)"; "not switched: the saved login of $($t.label) must be logged in again first (+ account)"; exit 6 }
-  $lk = Take-Lock 50   # wait for a running -Sync (it is short); go ahead anyway after 10 s
+  # never go ahead without the lock (audit #6): a -Sync still running would read owner = old account and then save the
+  # NEW credentials into the old account's slot. The console retries a limit-driven switch 2 min later.
+  $lk = Take-Lock 50
+  if (-not $lk) { Note "switch -> $($t.label) not done: another butler-account (sync) still holds the lock"; "not switched: another butler-account is still running (sync); try again shortly"; exit 8 }
   # 12-01 fix: the live login's owner, not the oauthAccount a running window may have written back into .claude.json
   $lo = Live-Owner; $cur = $lo.id
   if ($lo.how -eq 'conf-reverted') { Note "conf said $($lo.conf.label) but the live login is $($cur.label) (a running window rewrote .claude.json)" }
