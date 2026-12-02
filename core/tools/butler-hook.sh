@@ -63,6 +63,16 @@ ensure_watcher() {
   "$PM/core/tools/butler-note-watcher.exe" "$SID" </dev/null >/dev/null 2>&1 &
   disown 2>/dev/null
 }
+# FW = path of the edited file relative to the kit root when it is a framework file (core, addons, docs, setup.ps1,
+# CLAUDE.md, README.md, VERSION, CHANGELOG.md), else empty. Pure bash.
+fwrel() {
+  local fp r l; FW=''; jstr file_path fp; fp=${fp//\\\\//}; [[ -n $fp ]] || return 0
+  l=${fp,,}; r=${PMW,,}; r=${r%/}
+  [[ $l == "$r"/* ]] || return 0
+  local rel=${fp:${#r}+1}
+  case ${rel,,} in core/*|addons/*|docs/*|setup.ps1|claude.md|readme.md|version|changelog.md) FW=$rel ;; esac
+  return 0
+}
 
 # Script scan (a real incident: a subagent's own .ps1 defined `function Rd`; `rd` is the built-in alias of Remove-Item and aliases win
 # over functions, so every "read" deleted a file - the task board and every task file). The command text alone
@@ -243,20 +253,15 @@ PreToolUse)
 FrameworkGuard)
   # separate hook entry (matcher Edit|Write|MultiEdit|NotebookEdit), so installs that already have the
   # Bash|PowerShell PreToolUse entry get it added by setup.
-  # framework-file reminder: an edit to a kit framework file is replaced by the next zip update (and stops a git
-  # update), so the first edit of each such file in a window is refused once with the reason; doing it again passes.
-  # Off: framework_edit_warn=off in personal/butler.cfg.
-  jstr file_path FP; FP=${FP//\\\\//}; FW=''
-  if [[ -n $FP ]]; then
-    L=${FP,,}; R=${PMW,,}; R=${R%/}
-    if [[ $L == "$R"/* ]]; then REL=${FP:${#R}+1}
-      case ${REL,,} in core/*|addons/*|docs/*|setup.ps1|claude.md|readme.md|version|changelog.md) FW=$REL ;; esac
-    fi
-  fi
+  # framework-file confirmation: an edit to a kit framework file is replaced by the next zip update (and stops a git
+  # update), so the user gets a permission dialog with the reason (permissionDecision "ask"): allow = edit it, deny = not.
+  # PostToolUse records the file once the edit really ran, so after one "allow" the same file is not asked again in
+  # this window, while a denied file is asked again next time. Off: framework_edit_warn=off in personal/butler.cfg.
+  fwrel
   if [[ -n $FW ]] && ! grep -qiE '^[[:space:]]*framework_edit_warn[[:space:]]*=[[:space:]]*off' "$PM/personal/butler.cfg" 2>/dev/null \
      && ! grep -qxF "$FW" "$LIVE/$SID.fwwarn" 2>/dev/null; then
-    printf '%s\n' "$FW" >> "$LIVE/$SID.fwwarn"; ev framework_warn "$FW"
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[butler] %s 是框架檔:之後更新會換成新版(zip 安裝)或讓更新停下(git 安裝),改動會不見或卡住更新。先跟 user 說明,建議改放 personal 資料夾或做成插件(docs/how-to/customize.md)。user 確定仍要改框架檔,再做一次同樣的編輯即可(本窗同一個檔只提醒一次)。"}}' "$FW"
+    ev framework_ask "$FW"
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[butler] %s 是框架檔:之後更新會換成新版(zip 安裝)或讓更新停下(git 安裝)。要長期保留的個人化,建議改放 personal 資料夾或做成插件(docs/how-to/customize.md)。允許 = 照改(本窗這個檔之後不再問);拒絕 = 不改,請管家改用 personal 或插件。"}}' "$FW"
     exit 0
   fi ;;
 
@@ -266,6 +271,8 @@ PostToolUse)
   case $TN in
     Read)   [[ $FP == *coordination/replies/* ]] && ev reply_read "${FP##*/}" ;;
     Edit|Write|MultiEdit|NotebookEdit)
+            # framework file edited = the user allowed it (FrameworkGuard asked): do not ask again for it in this window
+            fwrel; [[ -n $FW ]] && ! grep -qxF "$FW" "$LIVE/$SID.fwwarn" 2>/dev/null && printf '%s\n' "$FW" >> "$LIVE/$SID.fwwarn"
             # shared-layer touches (control panel "協作風險"): patterns live in personal/shared-layer.txt, one "label=glob" per line
             # (e.g. Common=*/Common/*). No file = no tracking. Event detail = "label|path".
             if [[ -f $PM/personal/shared-layer.txt ]]; then
