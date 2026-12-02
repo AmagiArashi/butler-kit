@@ -116,6 +116,28 @@ function TranscriptLimit($tp) {
       }
       break
     }
+    # Subagent refusals: a window whose background SUBAGENTS were refused (e.g. on the old login, just before an auto switch) reads
+    # "resets 6am" in their failure notices and stops to wait, though the main thread itself was never refused. The refusal is only visible as a queue-operation
+    # "enqueue" line carrying the task-notification ("hit your 5-hour limit ... error type rate_limit"). Counts as a limit stop until the
+    # window gets a new prompt (typed by the user or a console note: a "type":"user" line with plain-string content).
+    if (-not $val) {
+      for ($i = $lines.Length - 1; $i -ge 1; $i--) {
+        $l = $lines[$i]; if ($l.Length -lt 20) { continue }
+        if ($l.Contains('"type":"user"') -and $l -match '"role":"user","content":"') { break }
+        if ($l.Contains('"type":"queue-operation"') -and $l.Contains('"operation":"enqueue"') -and $l.Contains('rate_limit') -and $l -match "hit your ([^`"\\]{0,60}?)limit([^`"\\]{0,60})") {
+          $txt = "hit your $($Matches[1])limit$($Matches[2])"; $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
+          if (-not $at -or ((NowEpoch) - $at) -gt 8 * 86400) { break }   # how long it stays relevant is decided in LoadSessions (6 h, or until its reset)
+          $rs = 0
+          if ($txt -match '(?i)resets (\d{1,2})(?::(\d{2}))?\s*(am|pm)') {
+            try { $h = [int]$Matches[1] % 12; if ($Matches[3] -ieq 'pm') { $h += 12 }; $mi = $(if ($Matches[2]) { [int]$Matches[2] } else { 0 })
+              $base = [DateTimeOffset]::FromUnixTimeSeconds($at).ToLocalTime(); $d = $base.Date.AddHours($h).AddMinutes($mi); if ($d -le $base.DateTime) { $d = $d.AddDays(1) }
+              $rs = [DateTimeOffset]::new($d).ToUnixTimeSeconds() } catch {}
+          }
+          $val = @{ at = $at; seenAt = $at; err = 'subagent_rate_limit'; text = "子代理被拒:$txt"; resets = $rs; sub = $true }
+          break
+        }
+      }
+    }
     $script:tlCache[$tp] = @{ sig = $sig; val = $val }; return $val
   } catch { return $null }
 }
@@ -223,8 +245,13 @@ function LoadSessions {
     if ($state -eq 'closed' -and ($now - $stateAt) -gt 7200) { continue }
     if ($state -eq 'dead' -and $age -gt 3 * 86400) { continue }
     $lim = $null
-    if ($state -ne 'closed' -and $state -ne 'dead' -and $se.transcript) { $lim = TranscriptLimit ($se.transcript -replace '\\\\', '\'); if ($lim -and (-not $lim.at -or ($now - $lim.at) -gt 6 * 3600)) { $lim = $null } }
-    if ($lim) { $state = 'idle'; $notifT = ''; $stateAt = $lim.at; $why += "對話紀錄 $(Clock $lim.at) 最後一筆是額度被拒 → 上限停下" }
+    if ($state -ne 'closed' -and $state -ne 'dead' -and $se.transcript) { $lim = TranscriptLimit ($se.transcript -replace '\\\\', '\')
+      # a stop older than 6 h is still kept while its reset is ahead (or passed < 1 h ago): with every account full the wait can
+      # exceed 6 h, and a window dropped from tracking never got the resume note once an account came back
+      if ($lim -and (-not $lim.at -or (($now - $lim.at) -gt 6 * 3600 -and -not ($lim.resets -and $now -le ([long]$lim.resets + 3600) -and ($now - $lim.at) -le 8 * 86400)))) { $lim = $null } }
+    # only subagents refused = the main thread may still be working; keep its own state then (LimitWatch notes it once it stops)
+    if ($lim -and $lim.sub) { if ($state -in 'waiting', 'idle') { $why += "對話紀錄 $(Clock $lim.at) 子代理因額度被拒,主窗已停 → 上限停下" } else { $why += "對話紀錄 $(Clock $lim.at) 子代理因額度被拒(主窗還在執行)" } }
+    elseif ($lim) { $state = 'idle'; $notifT = ''; $stateAt = $lim.at; $why += "對話紀錄 $(Clock $lim.at) 最後一筆是額度被拒 → 上限停下" }
     $cost = 0.0; if ($u.cost_usd) { $cost = [double]$u.cost_usd }
     $ctx = 0; if ($u.ctx_pct) { $ctx = [int]$u.ctx_pct }
     # level / waitType / aging / unread ----
@@ -275,7 +302,7 @@ function LoadSessions {
       ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
-      limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' })
+      limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub)
       started = $startedAt; events = $events; actSrc = $actSrc  # 'cpu' when the state came from process-tree activity, not a hook
       level = $level; waitType = $waitType; waitMin = $waitMin; ageBucket = $ageBucket; unread = $unread; seenAt = $seenAt; lastNew = $lastNew; waitText = $waitText; dueAt = $dueAt; dueText = $dueText; extKind = $extKind   # + ⏳ 等時間 / 🔁 等 MCP
       notes = $(if ([IO.File]::Exists("$LIVE\$sid.note")) { @(ReadLinesShared "$LIVE\$sid.note" | Where-Object { $_ }) } else { @() })   # panel -> window notes, delivered by UserPromptSubmit hook

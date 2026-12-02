@@ -997,13 +997,16 @@ function LimitWatch($m) {
   $sent = 0; $cur = ActiveAcct; if (-not $script:LimitNoteAcct) { $script:LimitNoteAcct = @{} }
   if (-not $cur -or (AcctBlocked)[$cur.key]) { return }   # the login in place is known to refuse: a note would only be refused again
   foreach ($s in $stopped) {
+    # only subagents were refused while the main thread keeps working: it gets the note once it stops (not marked done yet)
+    if ($s.limitSub -and $s.state -notin 'waiting', 'idle') { continue }
     $script:LimitDone[$s.sid] = $s.limitAt
     # already told to resume on this very login after its last reset and refused again: wait for the next swap / reset
     $ln = $script:LimitNoteAcct[$s.sid]; if ($ln -and $ln.key -eq $cur.key -and $ln.at -ge [long]$s.limitResets) { continue }
     $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
     $hist = @($script:LimitSent[$s.sid] | Where-Object { $_ -and ($now - $_) -lt 3600 }); if ($hist.Count -ge 3) { continue }
     $script:LimitSent[$s.sid] = $hist + $now
-    CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。"
+    if ($s.limitSub) { CloseNote $s.sid "!sys:本窗的子代理剛才因帳號用量上限被拒而中斷(訊息裡寫的重置時間是舊帳號的);目前登入已換成帳號 $label,不必等重置。請用 SendMessage 讓被中斷的子代理從中斷處接續(已經處理過就忽略本則),再接續原本的工作。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
+    else { CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
     $sent++
   }
   if ($sent) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note -> $((($stopped | ForEach-Object { $_.task }) -join ',')) (on $label)`r`n") } catch {}; Flash "已通知 $sent 個因上限停下的視窗接續(帳號 $label)。" }
