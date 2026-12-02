@@ -449,8 +449,13 @@ function CloseRows($active, $unread, $now) {
 $script:codexCache = $null
 function CodexQuota {
   try {
-    $root = Join-Path $env:USERPROFILE '.codex\sessions'; if (-not [IO.Directory]::Exists($root)) { return $null }
-    $files = @([IO.Directory]::GetFiles($root, '*.jsonl', [IO.SearchOption]::AllDirectories) | ForEach-Object { [IO.FileInfo]$_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 6)
+    # every Codex login folder (Get-CodexHomes); the most recently used login is shown, with its folder name when there is more than one
+    $homes = @(Get-CodexHomes); $acctOf = @{}; $all = @()
+    foreach ($h in $homes) {
+      $root = Join-Path $h.dir 'sessions'; if (-not [IO.Directory]::Exists($root)) { continue }
+      foreach ($f in [IO.Directory]::GetFiles($root, '*.jsonl', [IO.SearchOption]::AllDirectories)) { $acctOf[$f] = $h.name; $all += [IO.FileInfo]$f }
+    }
+    $files = @($all | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 6)
     if (-not $files.Count) { return $null }
     $key = "$($files[0].FullName)|$($files[0].Length)|$($files[0].LastWriteTimeUtc.Ticks)"
     if ($script:codexCache -and $script:codexCache.key -eq $key) { return $script:codexCache.val }
@@ -472,7 +477,7 @@ function CodexQuota {
           $ts = 0; try { $ts = [DateTimeOffset]::Parse($j.timestamp).ToUnixTimeSeconds() } catch {}
           $val = @{ p5 = [double]$rl.primary.used_percent; r5 = [long]$rl.primary.resets_at; w5 = [int]$rl.primary.window_minutes
                     p7 = $(if ($rl.secondary) { [double]$rl.secondary.used_percent } else { $null }); r7 = $(if ($rl.secondary) { [long]$rl.secondary.resets_at } else { 0 }); w7 = $(if ($rl.secondary) { [int]$rl.secondary.window_minutes } else { 0 })
-                    plan = [string]$rl.plan_type; at = $ts; file = $fi.Name }
+                    plan = [string]$rl.plan_type; at = $ts; file = $fi.Name; acct = $(if ($homes.Count -gt 1) { [string]$acctOf[$fi.FullName] } else { '' }) }
           break
         } catch { continue }
       }

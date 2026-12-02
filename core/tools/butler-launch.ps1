@@ -21,13 +21,16 @@
 param([Parameter(Mandatory)][string]$Task,[Parameter(Mandatory)][Alias('Game')][string]$Project,
       [string]$Model='',[string]$Primer='',
       [string]$Desc='',[string]$Dir='',[string]$Note='',[string]$Reply='',[string]$TabColor='',[switch]$NoTabColor,
-      [string]$Resume='',[switch]$NoLaunch,[string]$RegFile='',[string]$Account='')
+      [string]$Resume='',[switch]$NoLaunch,[string]$RegFile='',[string]$Account='',[string]$CodexAccount='')
+# -CodexAccount <name> runs THIS window's Codex (codex mcp-server) on another Codex login: a folder under codex_slots_dir made by
+#   addons\codex\codex-account.ps1 -Login <name>. Sets CODEX_HOME for claude, which its MCP child inherits. 'default' or empty = normal login.
 # -Account <name> runs THIS window on a protected account that lives in its own config dir
 #   ~\.claude-special\<name>\ (logged in once via butler-account.ps1 -SpecialLogin <name>). Only when the user explicitly named this
 #   window / task for that account; a Windows confirm box must be clicked by the user, no flag skips it. The shared login and every
 #   other window stay as they are. settings.json / .claude.json (minus the login) are refreshed from the main config at each launch;
 #   agents, skills, plugins, commands are junctions. With -Resume the session transcript is copied into the special dir first.
 if ($Account -and $Account -notmatch '^[A-Za-z0-9_.-]{1,40}$') { Write-Error "bad -Account name: $Account"; exit 1 }
+if ($CodexAccount -and $CodexAccount -notmatch '^[A-Za-z0-9_.-]{1,40}$') { Write-Error "bad -CodexAccount name: $CodexAccount"; exit 1 }
 if (-not $Primer -and -not $Resume) { Write-Error 'need -Primer (new window) or -Resume <session id>'; exit 1 }
 if ($Resume -and $Resume -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { Write-Error "not a session id: $Resume"; exit 1 }
 # Display name and default working dir come from personal\projects.csv (project,name,dir). The name is printed and handed
@@ -172,6 +175,13 @@ function Find-JsonObj($text, $name) {
 }
 $specialDir = ''
 Set-ButlerClaudeEnv   # same Claude config folder as the console (CLAUDE_CONFIG_DIR only when not the default)
+# Codex login for this window: a slot set by an earlier launch (BUTLER_CODEX_SLOT) is never passed on; a CODEX_HOME the user set themselves is kept
+if ($env:BUTLER_CODEX_SLOT) { Remove-Item Env:CODEX_HOME, Env:BUTLER_CODEX_SLOT -ErrorAction SilentlyContinue }
+if ($CodexAccount -and $CodexAccount -ne 'default') {
+  $codexDir = Join-Path $BUTLER.codex_slots_dir $CodexAccount
+  if (-not (Test-Path (Join-Path $codexDir 'auth.json'))) { Write-Error "Codex account '$CodexAccount' is not logged in yet: run addons\codex\codex-account.ps1 -Login $CodexAccount first"; exit 1 }
+  $env:CODEX_HOME = $codexDir; $env:BUTLER_CODEX_SLOT = $CodexAccount
+}
 if ($Account) {
   $u8s = New-Object System.Text.UTF8Encoding($false)
   $mainDir = $BUTLER.claude_config_dir; $mainJson = $BUTLER.claude_json
@@ -229,7 +239,7 @@ $cmd = 'cmd.exe /d /s /c "' + ([regex]::Replace($cmd, '(\\*)"', '$1$1\"')) + ' &
 $wtArgs = @('new-tab','--title',(WtArg $title),'--suppressApplicationTitle')
 if ($TabColor) { $wtArgs += @('--tabColor',$TabColor) }
 $wtArgs += @('--startingDirectory',(WtArg $dir),$cmd)
-if ($NoLaunch -and -not $RegFile) { Write-Output "NoLaunch: title=$title dir=$dir"; Write-Output ("NoLaunch: would register row: " + (-not $hasRow)); Write-Output $cmd; exit 0 }
+if ($NoLaunch -and -not $RegFile) { Write-Output "NoLaunch: title=$title dir=$dir codex=$(if ($env:BUTLER_CODEX_SLOT) { "$env:BUTLER_CODEX_SLOT ($env:CODEX_HOME)" } else { 'default' })";Write-Output ("NoLaunch: would register row: " + (-not $hasRow)); Write-Output $cmd; exit 0 }
 if (-not $NoLaunch) { Start-Process wt.exe -ArgumentList $wtArgs }
 $regMsg = 'ACTIVE_WINDOWS row already present'
 if (-not $hasRow) {

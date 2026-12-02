@@ -9,6 +9,7 @@
 #   auto_switch        on | off: swap accounts automatically when one is used up (default: on)
 #   switch_at          percent of the 5h / 7d window that counts as used up (default: 100)
 #   show_codex         on | off: Codex usage in the console (setup.ps1 -Addon codex turns it on; default: off)
+#   codex_slots_dir    extra Codex logins, one CODEX_HOME folder each (default: %USERPROFILE%\.codex-slots; addons\codex\codex-account.ps1)
 #   accounts_dir       saved account slots (default: %USERPROFILE%\.claude-accounts, or <claude_config_dir>-accounts when that is not the default)
 #   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
 #   update_check       on | off: the console looks for a newer butler-kit release once a day and only shows a notice (default: on)
@@ -61,6 +62,7 @@ function Read-ButlerCfg([string]$root) {
   # saved account slots and protected-account config dirs sit next to the config folder, so a test install never touches the real ones
   if (-not $c.accounts_dir) { $c.accounts_dir = $(if ($c.claude_default) { Join-Path $env:USERPROFILE '.claude-accounts' } else { "$d-accounts" }) }
   if (-not $c.special_root) { $c.special_root = $(if ($c.claude_default) { Join-Path $env:USERPROFILE '.claude-special' } else { "$d-special" }) }
+  $c.codex_slots_dir = $(if ($c.codex_slots_dir) { ([Environment]::ExpandEnvironmentVariables([string]$c.codex_slots_dir)).TrimEnd('\', '/') } else { Join-Path $env:USERPROFILE '.codex-slots' })
   # window_tag: two installs on one machine (e.g. a test install) both have a manager window with the same name; the console finds
   # windows by title, so a non-default install tags its window titles " [tag]" and only looks for its own tag
   if (-not $c.Contains('window_tag') -or $null -eq $c.window_tag) { $c.window_tag = '' }
@@ -70,6 +72,18 @@ function Read-ButlerCfg([string]$root) {
 }
 # Windows opened by butler-* must use the same config folder: set CLAUDE_CONFIG_DIR only when it is not the default one.
 function Set-ButlerClaudeEnv { if ($BUTLER.claude_default) { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:CLAUDE_CONFIG_DIR = $BUTLER.claude_config_dir } }
+# Codex logins: 'default' = the normal Codex folder (CODEX_HOME of this process, else %USERPROFILE%\.codex); every sub-folder of
+# codex_slots_dir is one more login (name = folder name). One CODEX_HOME folder holds exactly one login; a window picks one with
+# butler-launch -CodexAccount <name>, and its codex mcp-server inherits CODEX_HOME from claude.
+function Get-CodexHomes {
+  $out = @()
+  $d0 = $(if ($env:CODEX_HOME -and -not $env:BUTLER_CODEX_SLOT) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' })
+  $out += [pscustomobject]@{ name = 'default'; dir = $d0 }
+  if ([IO.Directory]::Exists($BUTLER.codex_slots_dir)) {
+    foreach ($s in [IO.Directory]::GetDirectories($BUTLER.codex_slots_dir)) { $n = Split-Path $s -Leaf; if ($n -match '^[A-Za-z0-9_.-]{1,40}$' -and $n -ne 'default') { $out += [pscustomobject]@{ name = $n; dir = $s } } }
+  }
+  $out
+}
 # Window titles this install sets, and the regex the console uses to find one of its windows by task (or the manager name).
 function Butler-Title([string]$t) { if ($BUTLER.window_tag) { return "$t [$($BUTLER.window_tag)]" }; return $t }
 function Butler-TitlePattern([string]$task) {

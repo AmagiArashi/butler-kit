@@ -1413,7 +1413,9 @@ function QuotaCells($model) {
   try { $dir = "$LIVE\accounts"; if ([IO.Directory]::Exists($dir)) { foreach ($fp in [IO.Directory]::GetFiles($dir, '*.json')) { try { $snaps += ([IO.File]::ReadAllText($fp, $U8) | ConvertFrom-Json) } catch {} } } } catch {}
   $provs = @('claude'); if ([string]$BUTLER.show_codex -eq 'on') { $provs += 'codex' }   # Codex cell only with the codex addon
   foreach ($prov in $provs) {
-    $mine = @($snaps | Where-Object { $_.provider -eq $prov } | Sort-Object { [long]$_.asOf } -Descending)
+    # Codex: snapshots are keyed by login folder name; older ones keyed by reset time (w<n>) could split one login in two and are skipped
+    $mine = @($snaps | Where-Object { $_.provider -eq $prov -and -not ($prov -eq 'codex' -and "$($_.key)" -match '^w\d+$') } | Sort-Object { [long]$_.asOf } -Descending)
+    $liveKey = ''; if ($prov -eq 'codex' -and $model.codex) { $liveKey = $(if ($model.codex.acct) { [string]$model.codex.acct } else { 'default' }); $mine = @(@($mine | Where-Object { "$($_.key)" -eq $liveKey }) + @($mine | Where-Object { "$($_.key)" -ne $liveKey })) }
     $title = $(if ($prov -eq 'claude') { 'Claude' } else { 'Codex' })
     $fig = $null
     if ($prov -eq 'claude') { if ($model.rl5 -or $model.rl7) { $fig = @{ p5 = $model.rl5; p7 = $model.rl7; r5 = $null; r7 = $null; at = [DateTimeOffset]::Now.ToUnixTimeSeconds(); extra = "重置 5h $($model.rl5Reset) · 7d $($model.rl7Reset)" } } }
@@ -1478,7 +1480,7 @@ function QuotaCells($model) {
     $first = $true
     foreach ($sn in $mine) {
       $nm = "$title $($sn.label)"
-      if ($first -and $fig) { $r5 = $fig.r5; if (-not $r5) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7) { $r7 = $sn.r7 }; $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $fig.extra) }
+      if ($first -and $fig -and (-not $liveKey -or "$($sn.key)" -eq $liveKey)) { $r5 = $fig.r5; if (-not $r5) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7) { $r7 = $sn.r7 }; $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $fig.extra) }
       else { $cells += (QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $sn.asOf) }
       $first = $false
     }

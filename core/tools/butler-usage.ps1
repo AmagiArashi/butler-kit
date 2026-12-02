@@ -6,9 +6,8 @@
 # To add a provider (Gemini, ...): write Get-<Name>Usage returning the same row shape and add it to $Providers.
 # Accounts (, switching logins): every run saves the current login's figures to
 #   coordination\live\accounts\<provider>-<key>.json and prints the last saved figures of the other accounts too.
-#   Claude key = first 8 chars of accountUuid in ~\.claude.json (label = e-mail local part). Codex has no readable id outside
-#   auth.json (never read), so its key is the weekly-reset anchor (resets_at mod 7 days, 30 min buckets): UNVERIFIED until a
-#   second Codex login has actually been used. Rename a row by adding 'provider,key,label' to personal\usage-accounts.csv.
+#   Claude key = first 8 chars of accountUuid in ~\.claude.json (label = e-mail local part). Codex key = login folder name
+#   ('default' or a codex_slots_dir sub-folder; auth.json is never read). Rename a row by adding 'provider,key,label' to personal\usage-accounts.csv.
 # Limits: numbers only refresh while that account is actually used on this machine; "asOf" tells how old they are.
 param([switch]$Json)
 $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent; $LIVE = "$PM\coordination\live"
@@ -60,10 +59,17 @@ function Get-ClaudeUsage {
   Row 'claude' 'current login' $w5 $b5 $w7 $b7 '' $best.at ''
 }
 
-# Codex: the newest rollout files under ~\.codex\sessions carry "rate_limits" on token_count events (auth.json is never read).
+# Codex: the newest rollout files under <CODEX_HOME>\sessions carry "rate_limits" on token_count events (auth.json is never read).
+# One row per Codex login folder (Get-CodexHomes: 'default' + each codex_slots_dir sub-folder); the folder name is the account.
 function Get-CodexUsage {
-  $root = Join-Path $env:USERPROFILE '.codex\sessions'
-  if (-not [IO.Directory]::Exists($root)) { return (Row 'codex' 'current login' $null 0 $null 0 '' 0 'no ~/.codex/sessions') }
+  foreach ($h in (Get-CodexHomes)) {
+    $r = Get-CodexHomeUsage (Join-Path $h.dir 'sessions')
+    if ($h.name -ne 'default' -and -not $r.asOf -and -not [IO.Directory]::Exists((Join-Path $h.dir 'sessions'))) { $r.note = 'not used yet' }
+    $r.account = $h.name; $r
+  }
+}
+function Get-CodexHomeUsage([string]$root) {
+  if (-not [IO.Directory]::Exists($root)) { return (Row 'codex' 'current login' $null 0 $null 0 '' 0 'no sessions folder') }
   $files = @([IO.Directory]::GetFiles($root, '*.jsonl', [IO.SearchOption]::AllDirectories) | ForEach-Object { [IO.FileInfo]$_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 6)
   foreach ($fi in $files) {
     $txt = ''; $fs = $null
@@ -128,10 +134,9 @@ foreach ($r in $rows) {
       if ($r.asOf -and (Test-Path $cred)) { $ct = [long]([DateTimeOffset](Get-Item $cred).LastWriteTimeUtc).ToUnixTimeSeconds(); if ($r.asOf -lt $ct) { $fresh = $false; $r.note = ($r.note + ' older than last login/token write, not saved').Trim() } }
       if (-not $r.asOf) { $fresh = $false }
     }
-  } elseif ($r.provider -eq 'codex' -and $r.r7) {
-    $key = 'w' + [string][long][math]::Floor(($r.r7 % 604800) / 1800); $fresh = [bool]$r.asOf
-    $n = @(Load-Snaps | Where-Object { $_.provider -eq 'codex' -and $_.key -ne $key }).Count + 1; $label = "codex-$n"
-    $old = Load-Snaps | Where-Object { $_.provider -eq 'codex' -and $_.key -eq $key } | Select-Object -First 1; if ($old) { $label = $old.label }
+  } elseif ($r.provider -eq 'codex') {
+    # key = login folder name; every folder is readable at once, so each row is "current" and is saved when it has figures
+    $key = [string]$r.account; $label = $key; $fresh = [bool]$r.asOf
   }
   if (-not $key) { continue }
   if ($Labels.ContainsKey("$($r.provider)-$key")) { $label = $Labels["$($r.provider)-$key"] }
@@ -157,6 +162,9 @@ foreach ($spl in @($SpFiles.Keys)) {
 }
 foreach ($s in (Load-Snaps)) {
   if ($curKeys.ContainsKey("$($s.provider)-$($s.key)")) { continue }
+  # Codex snapshots from before per-folder accounts were keyed by the weekly reset time (codex-w<n>.json) and could split one login
+  # into two rows; they are no longer shown (safe to delete those files by hand)
+  if ($s.provider -eq 'codex' -and "$($s.key)" -match '^w\d+$') { continue }
   $lab = $s.label; if ($Labels.ContainsKey("$($s.provider)-$($s.key)")) { $lab = $Labels["$($s.provider)-$($s.key)"] }
   $rows += (Row $s.provider "  $lab" $s.w5 ([long]$s.r5) $s.w7 ([long]$s.r7) ([string]$s.plan) ([long]$s.asOf) 'not logged in now (last saved)')
 }
