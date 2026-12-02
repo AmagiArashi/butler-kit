@@ -18,7 +18,15 @@ IFS= read -r -d '' IN; IN=${IN//$'\n'/ }; IN=${IN//$'\r'/}
 jstr() { local re='"'"$1"'":"([^"]*)"'; if [[ $IN =~ $re ]]; then printf -v "$2" '%s' "${BASH_REMATCH[1]}"; else printf -v "$2" ''; fi; }
 # jnum MARKER KEY VAR: numeric "KEY":N inside the "MARKER":{...} object only ( a fresh session has
 #   "context_window":{"used_percentage":null}, and searching past the object picked up the 5h rate-limit figure as ctx)
-jnum() { local rest=${IN#*\"$1\":} re='"'"$2"'":([0-9.]+)'; printf -v "$3" ''; [[ $rest == "$IN" ]] && return 0; rest=${rest%%\}*}; [[ $rest =~ $re ]] && printf -v "$3" '%s' "${BASH_REMATCH[1]}"; return 0; }
+# Claude Code 2.1.33x puts a nested "current_usage":{...} object BEFORE "used_percentage" inside "context_window"; cutting at
+#   the first } lost the figure and ctx_pct stayed empty in every window. jobj walks brace to brace (depth count) to the object's own end.
+jobj() { local rest=${IN#*\"$1\":} d=0 seg ch; OBJ=''; [[ $rest == "$IN" || ${rest:0:1} != '{' ]] && return 0
+  while [[ -n $rest ]]; do
+    seg=${rest%%[\{\}]*}; OBJ+=$seg; rest=${rest:${#seg}}; [[ -z $rest ]] && break
+    ch=${rest:0:1}; OBJ+=$ch; rest=${rest:1}
+    if [[ $ch == '{' ]]; then ((d++)); else ((d--)); ((d == 0)) && break; fi
+  done; return 0; }
+jnum() { local re='"'"$2"'":([0-9.]+)'; printf -v "$3" ''; jobj "$1"; [[ -n $OBJ && $OBJ =~ $re ]] && printf -v "$3" '%s' "${BASH_REMATCH[1]}"; return 0; }
 
 jstr session_id SID; [[ -z $SID ]] && { echo "PM statusline: no session_id"; exit 0; }
 jstr session_name NAME

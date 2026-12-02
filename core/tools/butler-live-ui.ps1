@@ -1038,7 +1038,9 @@ function LimitWatch($m) {
   if (-not $cur -or (AcctBlocked)[$cur.key]) { return }   # the login in place is known to refuse: a note would only be refused again
   foreach ($s in $stopped) {
     # only subagents were refused while the main thread keeps working: it gets the note once it stops (not marked done yet)
-    if ($s.limitSub -and $s.state -notin 'waiting', 'idle') { continue }
+    # 12-02 (管家交辦,user「我有帳號換了就應該繼續跑」): "busy" with a transcript silent for 3 min is not working - a turn ended by the
+    # limit fires no Stop hook, so the hook state can stay busy for hours. Then the note goes out anyway.
+    if ($s.limitSub -and $s.state -notin 'waiting', 'idle' -and -not ($s.limitTrAt -and ($now - [long]$s.limitTrAt) -ge 180)) { continue }
     # (audit #4): no switch since this refusal = Claude Code's own "continue automatically" is still armed and fires at the
     # reset. Leave it 5 min to do so (it then writes new lines and stops counting as stopped); note only if it did not.
     if ($s.limitArmed -and $script:AcctSwitchedAt -le ($s.limitAt + 3) -and [long]$s.limitResets -gt 0 -and $now -lt ([long]$s.limitResets + 300)) { continue }
@@ -1051,7 +1053,7 @@ function LimitWatch($m) {
     $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
     $script:LimitSent[$s.sid] = $hist + $now
     if ($s.limitSub) { CloseNote $s.sid "!sys:本窗的子代理剛才因帳號用量上限被拒而中斷(訊息裡寫的重置時間是舊帳號的);目前登入已換成帳號 $label,不必等重置。請用 SendMessage 讓被中斷的子代理從中斷處接續(已經處理過就忽略本則),再接續原本的工作。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
-    else { CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
+    else { CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label(被拒訊息裡的重置時間是舊帳號的,不必等它;被中斷的子代理請用 SendMessage 讓它們接續)。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
     $sent++
   }
   if ($sent) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note -> $((($stopped | ForEach-Object { $_.task }) -join ',')) (on $label)`r`n") } catch {}; Flash "已通知 $sent 個因上限停下的視窗接續(帳號 $label)。" }

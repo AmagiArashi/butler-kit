@@ -128,6 +128,10 @@ function TranscriptLimit($tp) {
         elseif ($l -match '"content":"Usage limit reset') { $resumed = $true; break }   # Claude Code already carried on by itself
         continue   # other notices never end the search
       }
+      # (windows once got no resume note this way): right after the main thread's own refusal, the failure notices of its
+      # subagents are dequeued as plain-string user lines "<task-notification>…". They are not a new prompt; stopping the scan there
+      # hid the main refusal behind them, the window was taken for "only subagents refused" and waited for a stop that never came.
+      if ($l.Contains('"role":"user","content":"<task-notification>')) { continue }
       $isA = $l.Contains('"type":"assistant"'); if (-not $isA -and -not $l.Contains('"type":"user"')) { continue }
       if ($isA -and $l -match '"apiError":"([^"]*)"') {
         $err = $Matches[1]; $txt = ''; if ($l -match '"text":"([^"]{0,160})') { $txt = $Matches[1] }
@@ -324,7 +328,7 @@ function LoadSessions {
       ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
-      limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub); limitArmed = [bool]($lim -and $lim.armed)
+      limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub); limitArmed = [bool]($lim -and $lim.armed); limitTrAt = $(if ($lim -and $se.transcript) { try { Epoch ([IO.File]::GetLastWriteTime(($se.transcript -replace '\\\\', '\'))) } catch { 0 } } else { 0 })
       started = $startedAt; events = $events; actSrc = $actSrc  # 'cpu' when the state came from process-tree activity, not a hook
       level = $level; waitType = $waitType; waitMin = $waitMin; ageBucket = $ageBucket; unread = $unread; seenAt = $seenAt; lastNew = $lastNew; waitText = $waitText; dueAt = $dueAt; dueText = $dueText; extKind = $extKind   # + ⏳ 等時間 / 🔁 等 MCP
       notes = $(if ([IO.File]::Exists("$LIVE\$sid.note")) { @(ReadLinesShared "$LIVE\$sid.note" | Where-Object { $_ }) } else { @() })   # panel -> window notes, delivered by UserPromptSubmit hook
