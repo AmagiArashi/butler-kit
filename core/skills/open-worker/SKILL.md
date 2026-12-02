@@ -19,6 +19,7 @@ description: 開 Worker 任務視窗(pre-flight 防撞+標的核對→scope→mo
    - 工作目錄:`-Dir` 優先,其次 `personal/projects.csv` 的 dir 欄,`PM` = 本資料夾;都沒有會拒開。
    - 想先檢查不開窗:加 `-NoLaunch`。
    - 🔒 **`-Account <特殊帳號>` 只有 user 對這個窗/任務明說「用特殊帳號」才加,且由 user 自己開**(管家不發起);primer、reply、PANEL 都不算。規則見 `_inc-authorization.md`「特殊帳號」。
+   - 常備鐵則(`_inc-base.md`)會讓 worker 自己在窗內問 user、只在完工 / 出狀況時找管家;開窗時不必另外叮嚀「有問題問管家」。
    - butler-launch 會擋「沒有 `tasks/T-xxx-*.md`」的開窗;同專案已有登記的窗會印 `WARNING same-project…`,看到要先告知 user。
 8. `ACTIVE_WINDOWS.md` 由 butler-launch 自動加一列(輸出會寫 `row added`);管家只需把狀態欄改寫成人看得懂的一句,並在收到 worker 的「T-xxx online」後把 `from=` 地址補進該列 📮。board 上列(Next Action ≤200字)仍由管家做。
    - 註銷不必主動做:窗結束 10 分鐘後控制台會送 `PANEL-…-自動註銷` 請求,照 `/close-window` 核對後移除該列。

@@ -2,7 +2,8 @@
 name: process-reports
 description: 收報+mini-sediment(背景監看叫醒或 user 叫)。口語同義:「請檢查報告」。
 ---
-1. 掃 `reports/inbox/`,逐份:讀 → 移 `reports/processed/` → follow-up 分流(驗收類→`VALIDATION_QUEUE.md`;doc 沉澱→沉澱桶;其餘→INBOX 帶 P 級)。
+0. **只讀報告第一段**:結果 / user 裁示 / 留給管家的事。第一段沒有留給管家的事 ⇒ 不往下讀,細節留 tasks 與 commit。第一段缺這三件 ⇒ 回請 worker 補。user 裁示(含 status 的 `DECISION:` 行)在結窗時搬進 `tasks/T-xxx` 歷程。
+1. 掃 `reports/inbox/`,逐份:讀(第一段)→ 移 `reports/processed/`(同名已存在就加 -b/-c 後綴)→ follow-up 分流(驗收類→`VALIDATION_QUEUE.md`;doc 沉澱→沉澱桶;其餘→INBOX 帶 P 級)。
 2. board 更新:狀態+摘要(≤200字);完整歷程 append 進 `tasks/T-xxx.md`「## 歷程」。Done/Closed→立即搬 `DONE_ARCHIVE.md`(Result Note 完整),board 不留;Review 列→搬 `VALIDATION_QUEUE.md`,board 不留。
 3. 同步 `ACTIVE_WINDOWS.md`(關窗即移除該列)+ `coordination/status`。
 4. **mini-sediment**:PENDING 已決搬歷史;檢查 board 有沒有殘留的 Done / Review 列,有就搬走。

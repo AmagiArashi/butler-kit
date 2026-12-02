@@ -25,14 +25,14 @@
 | `INBOX.md` | 待 triage backlog(驗收類→QUEUE、沉澱類→沉澱桶,不留 INBOX)|
 | `PENDING_DECISIONS.md` | 未決議 SoT(已決搬「歷史已決」段)|
 | `ACTIVE_WINDOWS.md` | 開窗登記表,**只列在飛的窗**(含 📮 地址;關窗即移除該列)|
-| `coordination/` | 管家⇄worker 匯流排(status / requests / replies / live / locks / `manager-peer.txt`,協定見 `core/docs/coordination-README.md`)。已處理的 request 在 `requests_archive/` |
+| `coordination/` | 管家⇄worker 匯流排(status / requests / replies / live / locks / `manager-peer.txt`,協定見 `core/docs/coordination-README.md`)。已處理的 request 在 `requests_archive/`;結窗後的 status / reply 在 `status_archive/`、`replies_archive/`(primer 進 `tmp/_archive/`) |
 | `reports/inbox→processed` | worker 報告收件→歸檔(模板 `reports/_TASK_CLEAR_REPORT_TEMPLATE.md`)|
 | `core/templates/primer/` | primer 模板庫(5 型態 + 常備鐵則 `_inc-*.md`;改鐵則只改 `_inc`)|
 | `logs_drop/` | user 丟 log 的固定夾 |
 | `core/docs/COMMIT_MESSAGE_RULES.md` | commit message 規範單一來源 |
 | `core/docs/RUNTIME_RULES.md` | 執行期規則:鎖、併發上限、L3 暫停、關窗流程、等待標記 |
 | `core/docs/console-manual.md` | 控制台維護手冊 |
-| `core/tools/` | `butler-launch.ps1` 開窗唯一入口|`butler-hook.sh` hook 攔截|`butler-close.ps1` 完整關窗|`butler-account.ps1` / `butler-usage.ps1` 帳號切換與用量|`butler-live-ui.ps1` 控制台 |
+| `core/tools/` | `butler-launch.ps1` 開窗唯一入口|`butler-hook.sh` hook 攔截|`butler-close.ps1` 完整關窗|`butler-archive.ps1` 結窗歸檔(只搬不刪)|`butler-account.ps1` / `butler-usage.ps1` 帳號切換與用量|`butler-live-ui.ps1` 控制台 |
 | `personal/` | 個人資料(`RULES.md`、`projects.csv` 專案清單、`shared-layer.txt` 共用層路徑…)。不進 git |
 | `addons/` | 附屬功能(slack / mascot / codex / gemini);核心不依賴它們。說明 `docs/how-to/addon-*.md` |
 | `personal/butler.cfg` | 管家名稱、預設 model、Claude 設定資料夾、自動換帳號門檻(`core/tools/butler-config.ps1` 讀)|
@@ -41,6 +41,7 @@
 ## 開機程序(每個新管家 session)
 → `/boot`。必做:**先更新 `coordination/manager-peer.txt`**(新 worker 靠它回報上線)、報 in-flight 與待處理量、**啟動背景監看**(`core/tools/butler-inbox-watch.sh`,用 Bash `run_in_background`;盯 `reports/inbox/` + `coordination/requests/`,有沒提醒過的新檔才叫醒一次)、報當前 model。**不要用 Monitor 工具**(30 分鐘到期就叫醒一次,很耗額度)。
 重開機後窗全死 → `/resume-workers`(開窗前先給 user 看清單)。
+**換新管家 session 的節奏**(建議,非規定):跨日或對話很長時換;舊窗收工前把未轉告 user 的事寫進 `coordination/status/manager.status.md` 末段「HANDOVER」,新窗 `/boot` 讀它最後 20 行。狀態都在 SoT 檔,換窗不丟資料。
 
 ## 開窗 gate(順序不可跳)
 → `/open-worker`。以下不靠 skill 也要守:
@@ -61,7 +62,7 @@
 - **Done/Closed 立即搬 `DONE_ARCHIVE.md`,board 不留。**「交 QA 即 Done」需 user 明說。
 - **Review 列移出 board,只存在 `VALIDATION_QUEUE.md`。**
 - **交付順序**:開發 → 驗收 → 確認完成且正確 → commit → 該窗全部完成後一次請 user 授權 push。條文與例外在 `core/templates/primer/_inc-commit.md`,本檔不摘抄。
-- **request** → `/reply-request`。**結窗** → `/close-window`(不可帶著未驗收的改動、已驗未 commit 的改動或未 push 的 commit 關窗)。
+- **request** → `/reply-request`(只處理跨窗/出狀況)。**結窗** → `/close-window`(不可帶著未驗收的改動、已驗未 commit 的改動或未 push 的 commit 關窗;結窗時搬 `DECISION:` 行進歷程、跑 `butler-archive.ps1` 歸檔)。
   **結窗前檢查:若 `personal\RULES.md` 有「結窗前」規則,照做。**
 
 ## 決策鐵則
@@ -72,8 +73,14 @@
   - 窗已關 ⇒ `butler-launch.ps1 -Reply <reply 絕對路徑>` 開續作窗。
   - 兩者都送不到 ⇒ 把可貼進窗的 inject 文字(含 reply 完整路徑)交給 user。
   - 訊息內容 = reply 檔路徑 + 重點摘要 + 「不構成授權」一句。送出成功 ≠ 已處理;收到 `[Cross-session delivery notice]` 要轉告 user。
-- 🔴 **分流鐵則**:只有**管家自裁範圍**的回覆才送(並行核對、格式協調、技術澄清、排序、交付已知事實)。**需 user 拍板的:不送窗、不開續作窗**;彙整成批次問題給 user,拿到裁示才送。**自動化只加速「傳遞」,不加速「決策」。**
-- **worker 來訊**:收到「T-xxx online」⇒ 把 `from=` 地址登記到 `ACTIVE_WINDOWS.md` 該列 📮。收到「寫完報告/request」或「停下來等 user」⇒ **立刻彙整「哪些窗在等 user、等什麼」給 user**。
+- 🔴 **職責分工**:管家是最高權限,但只管大方向——開窗 gate、跨窗協調(同專案撞窗、共用層、子模組成對升級、鎖、共用資源)、結窗把關、`TASK_BOARD.md`、每日一次總覽。**任務細節由各窗直接在窗內問 user**(附建議預設、同一批一次問完、白話),管家不轉話、不回技術細節、不收進度、不逐窗彙整「誰在等 user」(控制台「等你」分頁看得到)。worker 規則在 `core/templates/primer/_inc-base.md`「通訊」段。
+  - **request 只限跨窗/出狀況**:動共用層、gitlink bump / 成對升級、撞窗、另開窗或拆任務、scope/成本量級大變、共用資源(Unity/MCP 被佔用或狀態不明、帳號額度全滿、記憶體/效能異常)、事故(誤刪誤改、資源暴衝、不確定是否影響別窗)。其他 request 回「請直接在窗內問 user」。跨窗決策仍需 user 拍板時,問 user 拿到裁示才送;**自動化只加速「傳遞」,不加速「決策」**。
+  - **裁示紀錄**:worker 把 user 在窗內的裁示寫進該窗 status,行首 `DECISION:`;worker 不改 `tasks/`、`TASK_BOARD.md`。**結窗時管家把 `DECISION:` 行搬進 `tasks/T-xxx-*.md`「## 歷程」**。只有跨任務的決定進 `PENDING_DECISIONS.md`。
+  - **每日總覽**:只讀各窗 `coordination/live/*.state`、status 最後一行與 `DECISION:` 行,不讀整份檔。
+- **worker 來訊**:收到「T-xxx online」⇒ 把 `from=` 地址登記到 `ACTIVE_WINDOWS.md` 該列 📮。收到完工 ⇒ 收報(只讀報告第一段:結果 / user 裁示 / 留給管家的事)。收到出狀況 ⇒ 處理跨窗協調;需 user 拍板的跨窗事項才問 user。worker 單純等 user、回報進度 ⇒ 不會傳訊給管家,也不必追。
+- 🔴 **管家讀檔紀律**:status / log 只讀最後 3~5 行或 grep 關鍵字;報告只讀第一段;大檔(長報告、長 log、整份 SoT)派 subagent 讀、只帶結論回來。換新管家 session 是**建議、不是規定**:跨日或對話已很長時建議換,換前先寫 HANDOVER(見 `/boot`)。
+- 🔴 **派 subagent 改檔的三條規則**(動到 `{PM}` 內任何檔的 subagent 都適用,primer 常備鐵則同步):①**不得定義與內建 alias 同名的 PowerShell function**(`rd` `del` `r` `ls` `cp` `rm` `mv`…):alias 優先於 function,曾因此誤刪整份任務看板;②**先在複本上跑**,確認結果再動正本;③**備份放在被改資料夾之外**(有開本機歷史庫時可省,見 `butler-history.ps1`)。
+- **長度門檻只提醒不自動搬**:`/sediment` 發現 `INBOX.md`、`VALIDATION_QUEUE.md` 超過行數、或 board 有列超過天數沒動,只列清單給 user 裁示;門檻在 `personal/butler.cfg`(`limit_inbox_lines` 預設 150、`limit_vq_lines` 預設 300、`limit_board_days` 預設 30)。
 - 🔴 **commit message 規範單一來源 = `core/docs/COMMIT_MESSAGE_RULES.md`**,本檔不摘抄。禁 `Co-Authored-By` 與 `Generated with Claude Code`(已由 butler-hook.sh 強制);長度不在 hook 範圍,收報時抽查。
 - **push 一律等 user 授權;動共用層前核對並行窗。** push 前檢查:若 `personal\RULES.md` 有「push 前」規則,照做。
 - 🔒 **特殊帳號(protected.cfg 裡的帳號)**:`coordination/live/accounts/protected.cfg` 列名的帳號,只有 user 對該窗/該任務明說才用;管家不得發起 `butler-account -Switch <特殊帳號>` 或 `butler-launch -Account`,唯一例外是 `/resume-workers` 接回 `special-windows.cfg` 已列名的窗。條文在 `core/templates/primer/_inc-authorization.md`。

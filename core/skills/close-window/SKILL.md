@@ -17,4 +17,6 @@ description: 結窗核可:user 說「關 T-xxx」或 worker 回報完工時,檢�
    - exit 0 = 已關;4 = 窗在忙或停在權限提示 → 等它停下再試;2/3 = 找不到 / 不唯一 → 核對 T 號與 session id;5/6 = 送不進或逾時 → 改請 user 到該窗輸入 `/exit`(注入的 `/exit` 不生效)。
    - **不得強制終止**(taskkill 會留空分頁);工具只關 T 號窗,管家窗不在範圍。
 9. **登記**:`ACTIVE_WINDOWS.md` 移除該列、board 更新(Done 即搬 `DONE_ARCHIVE.md`;「交 QA 即 Done」需 user 明說)、解鎖、follow-up 分流(驗收→QUEUE / 沉澱→沉澱桶 / 其餘→INBOX)。
+   - **裁示入歷程**:把該窗 status 中所有 `DECISION:` 行 append 到 `tasks/T-xxx` 的「## 歷程」。
+   - **歸檔**:先(有開本機歷史庫時)`powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-history.ps1 -Snapshot -Why "close T-xxx"`(沒開歷史庫它會靜默結束,可略);再跑 `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-archive.ps1 -Task T-xxx`(**先試算**,看清單無誤)→ 加 `-Apply` 實際搬。它把該 T 號的 `coordination\status\T-xxx*`、`coordination\replies\T-xxx-*`、`tmp\primer-T-xxx-*` 搬進 `coordination\status_archive\`、`coordination\replies_archive\`、`tmp\_archive\`:**只搬不刪**;目標同名就略過並回報;任務仍在 `TASK_BOARD.md`(非 Done)時會拒絕,除非 `-Force`(需有理由)。
 10. **回報**:報告摘要 + 路徑(無報告註明原因)。

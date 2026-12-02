@@ -6,7 +6,7 @@ description: 全局狀態簡報(隨叫;同 boot-briefing)。口語同義:「現�
 `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-usage.ps1`
 
 **問全局狀況時**:
-輸出四塊,各≤5行:
+只讀各窗 `coordination/live/*.state`、status 最後一行與 `DECISION:` 行,不讀整份檔。輸出四塊,各≤5行:
 1. **在飛**:ACTIVE_WINDOWS+status(窗/狀態/等誰)。
 2. **待收**:reports/inbox 數 + coordination/requests 未回數。
 3. **等決策**:PENDING Open 條目。
