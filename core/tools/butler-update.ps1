@@ -80,9 +80,16 @@ if (Test-Path (Join-Path $PM '.git')) {
   if ($st.code -ne 0) { Done 'failed' "git status 失敗:$($st.out)" }
   if ($st.out) { Done 'failed' "butler-kit 資料夾裡有改過的核心檔,為了不蓋掉它們先停下來。改過的檔:$(($st.out -split "`n" | ForEach-Object { $_.Trim() }) -join ', ')。個人化請放 personal\;不確定就請管家看。" }
   $old = (Run-Git @('rev-parse', 'HEAD')).out
-  Step '下載新版本(git pull --ff-only)'
-  $p = Run-Git @('pull', '--ff-only')
-  if ($p.code -ne 0) { Done 'failed' "git pull 沒有成功,什麼都沒改:$(($p.out -split "`n")[-1])" }
+  # move to the newest RELEASE tag, not the tip of master: commits pushed after a release are not released yet
+  # (the update check also compares tags). A checkout already past that tag stays where it is.
+  Step '下載新版本(git fetch --tags)'
+  $f = Run-Git @('fetch', '--tags', 'origin')
+  if ($f.code -ne 0) { Done 'failed' "git fetch 沒有成功,什麼都沒改:$(($f.out -split "`n")[-1])" }
+  $tag = ((Run-Git @('tag', '-l', 'v*', '--sort=-v:refname')).out -split "`n" | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1)
+  if (-not $tag) { Done 'failed' '找不到發版標籤(v*),什麼都沒改。' }
+  Step "切到發版 $tag(git merge --ff-only)"
+  $p = Run-Git @('merge', '--ff-only', "$tag^{commit}")
+  if ($p.code -ne 0) { Done 'failed' "沒辦法直接前進到 $tag(本機有自己的 commit?),什麼都沒改:$(($p.out -split "`n")[-1])" }
   $new = (Run-Git @('rev-parse', 'HEAD')).out
   $R.to = Kit-Version $PM
   if ($new -eq $old) { Done 'nothing' "已經是最新版($($R.from))。" }

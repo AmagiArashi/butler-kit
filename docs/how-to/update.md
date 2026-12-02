@@ -43,7 +43,7 @@ butler-kit 的檔案分兩類。**更新只換「框架」;你的個人資料一
 已經開著的管家窗與工作窗不用關;之後新開的窗就是新版。
 
 **它做了什麼**
-- git 安裝:確認核心檔沒有被改過 → `git pull --ff-only` → 重新安裝 → 健檢。
+- git 安裝:確認核心檔沒有被改過 → 抓最新的發版標籤 → 前進到那一版(`git merge --ff-only v<版本>`,不是 master 最新,發版後才推上去的 commit 不會被拿到)→ 重新安裝 → 健檢。
 - zip 安裝:從版本頁下載 zip 和 `.sha256` → 核對 SHA256 與 zip 裡的版本號 → 把會被覆蓋的舊檔備份到 `tmp\update-backup\v<舊版>-<時間>\` → 放入新檔 → 重新安裝 → 健檢。
 - 結果只有四種,結果視窗的標題會直接寫出是哪一種:
   - **更新完成**。
@@ -58,8 +58,11 @@ butler-kit 的檔案分兩類。**更新只換「框架」;你的個人資料一
 ### git 安裝
 1. 在「終端機」(butler-kit 資料夾),下載新版本:
    ```
-   git pull --ff-only
+   git fetch --tags origin
+   git tag -l "v*" --sort=-v:refname
+   git merge --ff-only v<第一行的版本>
    ```
+   第二行列出的第一個就是最新發版,例如 `v0.1.8` ⇒ `git merge --ff-only v0.1.8`。只跟到發版標籤,不要用 `git pull`(會拿到還沒發版的 commit)。
    **做到了**:顯示更新了哪些檔,或「Already up to date.」。
 2. 在「終端機」,重新安裝(會沿用你的設定):
    ```
@@ -92,7 +95,7 @@ butler-kit 的檔案分兩類。**更新只換「框架」;你的個人資料一
 
 ## 出問題了?
 - 「butler-kit 資料夾裡有改過的核心檔」→ 你改過核心檔。個人化請放 `personal\`;不確定就請管家看,處理完再按一次更新
-- 「git pull 沒有成功」→ 這個資料夾有不在遠端的 commit;請管家看 `git status`
+- 「沒辦法直接前進到 vX.Y.Z」→ 這個資料夾有不在遠端的 commit;請管家看 `git status`
 - 「SHA256 不同」「VERSION 和版本標籤不同」→ 下載不完整或版本頁有問題,什麼都沒改;稍後再試,或改用手動更新
 - 「健檢有 FAIL」→ 照健檢表說明處理,或看[疑難排解](../troubleshooting.md)
 - 想退回舊版:zip 安裝把 `tmp\update-backup\v<舊版>-<時間>\` 裡的檔案複製回 butler-kit 資料夾,再跑 `setup.ps1 -Yes`;git 安裝照結果視窗寫的 commit `git checkout` 回去,再跑 `setup.ps1 -Yes`

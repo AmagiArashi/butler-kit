@@ -8,7 +8,7 @@ description: 更新 butler-kit 到新版本(保留 personal 與執行資料)。g
 
 ## git clone 安裝
 1. `git status`:核心檔不該有本機改動;有就先列給 user(個人化請放 `personal\`,不要改核心)。
-2. `git fetch` 後列出要更新到的版本與變更摘要;**pull / checkout 前 user 拍板**。
+2. `git fetch --tags` 後列出最新發版標籤(不是 master 最新)與變更摘要;**前進到那個標籤(`git merge --ff-only v<版本>`)前 user 拍板**。
 3. 更新後重跑 `setup.ps1`(帶原本的參數,或直接不帶:會沿用 `personal\butler.cfg`)— 它會補新 hook、重裝 skills、重編較新的 exe;再跑 `/butler-doctor`。
 
 ## zip 安裝
