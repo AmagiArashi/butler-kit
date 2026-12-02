@@ -2,8 +2,11 @@
 # claude.exe (AttachConsole + GenerateConsoleCtrlEvent from a separate hidden process), so Claude Code exits normally: the
 # SessionEnd hook writes state=closed and Windows Terminal closes the tab. No forced kill (taskkill leaves a dead
 # "process exited" tab); if the window does not exit within -WaitSec, it reports so and the user types /exit there.
-# Use ONLY after the manager's /close-window check passed and the user agreed to close that window (the console's
-# close button press is that agreement). ASCII only (PS 5.1, no BOM).
+# Use ONLY after the manager's /close-window checks all passed (manager closes the window itself, then tells the user in one line) or
+# the user asked to close it (the console's close button press is that agreement). ASCII only (PS 5.1, no BOM).
+# Why the tab really disappears: butler-launch runs claude under a short-lived `cmd /d /s /c "claude ... & exit /b 0"`, so the tab's
+# exit code is 0 and Windows Terminal closes it (a non-zero exit would leave a "[process exited with code N]" tab). The Ctrl+C events
+# reach cmd too; tested: cmd survives them and still returns 0. Windows opened before this change have no wrapper and may leave a tab.
 #   -Task T-xxx        required; matched against the session name Claude Code records (butler-launch passes --name <task>)
 #   -SessionId <uuid>  optional; also require this exact session
 #   -DryRun            identify and check only, send nothing

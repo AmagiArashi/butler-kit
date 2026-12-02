@@ -147,9 +147,15 @@ if ($projectName) { $task1 += "The project id $Project is titled '$projectName';
 #   Consequences: (1) env stripping happens HERE, in this process - a wt.exe tab inherits the caller's environment
 # (verified ); every CLAUDE_CODE_* is stripped (CLAUDE_CODE_CHILD_NOTES_DIR was leaking). (2) The prompt is
 #   one plain argv element now, so it is quoted by hand: '"' is replaced by "'" (CreateProcess quoting), and ';' is
-#   escaped as '\;' because wt.exe treats a bare ';' as its own sub-command separator. (3) When claude exits the tab
-#   closes; a force-kill (non-zero exit) may leave the tab showing "process exited". butler-live-stage Stage-KillWorker
+#   escaped as '\;' because wt.exe treats a bare ';' as its own sub-command separator. (3) butler-live-stage Stage-KillWorker
 #   already falls back to killing claude.exe itself when its parent is not the powershell host.
+#   (4) CLOSING THE TAB: Windows Terminal keeps a tab open showing "[process exited with code N]" when the exit code is not 0,
+#   and Claude Code exits non-zero after the Ctrl+C that butler-close sends. Observed with throwaway tabs: exit 3 stays,
+#   exit 0 closes, a profile fragment with closeOnExit=always was NOT picked up by an already running WT, and -p with an
+#   unknown profile silently falls back to the default (so no fragment/profile approach is used). Instead claude runs under a
+#   short-lived cmd.exe whose only job is to return 0: cmd /d /s /c "<claude ...> & exit /b 0". cmd stays a plain parent (no
+#   long-lived shell host, it survives the two Ctrl+C events and exits with 0). A crash of claude therefore closes the tab
+#   too; the session log under the Claude config dir still has the details.
 foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE_CODE_*' } | ForEach-Object Name) + @('CLAUDECODE','CLAUDE_PID','NO_COLOR','GIT_TERMINAL_PROMPT','CLAUDE_CONFIG_DIR')) {
   Remove-Item ('Env:' + $v) -ErrorAction SilentlyContinue
 }
@@ -216,6 +222,8 @@ $claudeArgs = @(Butler-ClaudeCommand);   # claude.exe, or cmd.exe /c claude.cmd 
  if ($Resume) { $claudeArgs += @('--resume', $Resume) }
 $claudeArgs += @('--model', $Model, '--name', $Task, $prompt)
 $cmd = ($claudeArgs | ForEach-Object { WtArg $_ }) -join ' '
+# wrap in cmd so the tab exit code is 0 (see note (4)); embedded quotes are escaped for wt.exe's own command-line parsing
+$cmd = 'cmd.exe /d /s /c "' + ([regex]::Replace($cmd, '(\\*)"', '$1$1\"')) + ' & exit /b 0"'
 # --title value has spaces -> embed quotes in the element (Start-Process arrays don't auto-quote).
 # No --colorScheme / --tabColor by default: inherit default profile so the window matches the Manager. --suppressApplicationTitle locks our title.
 $wtArgs = @('new-tab','--title',(WtArg $title),'--suppressApplicationTitle')

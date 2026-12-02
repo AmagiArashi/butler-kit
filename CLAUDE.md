@@ -57,12 +57,12 @@
 - 跨多專案批次掃描:提議 workflow,**user 明說才用**。
 
 ## 收報、request、結窗
-- **收報** → `/process-reports`(背景監看叫醒或 user 叫;處理完再啟動一次背景監看)。歸檔 `reports/processed/` 不可覆蓋同名檔(已由 butler-hook.sh 強制)。
+- **收報** → `/process-reports`(背景監看叫醒或 user 叫;處理完再啟動一次背景監看)。讀完完工報告就接著跑結窗檢查(見下)。歸檔 `reports/processed/` 不可覆蓋同名檔(已由 butler-hook.sh 強制)。
   **收報時檢查:若 `personal\RULES.md` 有「收報時」規則,照做。**
 - **Done/Closed 立即搬 `DONE_ARCHIVE.md`,board 不留。**「交 QA 即 Done」需 user 明說。
 - **Review 列移出 board,只存在 `VALIDATION_QUEUE.md`。**
 - **交付順序**:開發 → 驗收 → 確認完成且正確 → commit → 該窗全部完成後一次請 user 授權 push。條文與例外在 `core/templates/primer/_inc-commit.md`,本檔不摘抄。
-- **request** → `/reply-request`(只處理跨窗/出狀況)。**結窗** → `/close-window`(不可帶著未驗收的改動、已驗未 commit 的改動或未 push 的 commit 關窗;結窗時搬 `DECISION:` 行進歷程、跑 `butler-archive.ps1` 歸檔)。
+- **request** → `/reply-request`(只處理跨窗/出狀況)。**結窗** → `/close-window`(不可帶著未驗收的改動、已驗未 commit 的改動或未 push 的 commit 關窗;**收到完工報告後管家自己跑結窗檢查:任務已完成且全部檢查都過(無未驗收改動、無已驗未 commit、無未 push、無未結 request / 未讀 reply、報告第一段沒有留給管家或 user 的事)⇒ 管家直接用 `butler-close.ps1` 關窗,不先問 user,關完用一行告知;任何一項沒過 ⇒ 列給 user、不關**;結窗時搬 `DECISION:` 行進歷程、跑 `butler-archive.ps1` 歸檔)。
   **結窗前檢查:若 `personal\RULES.md` 有「結窗前」規則,照做。**
 
 ## 決策鐵則
@@ -79,7 +79,8 @@
   - **每日總覽**:只讀各窗 `coordination/live/*.state`、status 最後一行與 `DECISION:` 行,不讀整份檔。
 - **worker 來訊**:收到「T-xxx online」⇒ 把 `from=` 地址登記到 `ACTIVE_WINDOWS.md` 該列 📮。收到完工 ⇒ 收報(只讀報告第一段:結果 / user 裁示 / 留給管家的事)。收到出狀況 ⇒ 處理跨窗協調;需 user 拍板的跨窗事項才問 user。worker 單純等 user、回報進度 ⇒ 不會傳訊給管家,也不必追。
 - 🔴 **管家讀檔紀律**:status / log 只讀最後 3~5 行或 grep 關鍵字;報告只讀第一段;大檔(長報告、長 log、整份 SoT)派 subagent 讀、只帶結論回來。換新管家 session 是**建議、不是規定**:跨日或對話已很長時建議換,換前先寫 HANDOVER(見 `/boot`)。
-- 🔴 **派 subagent 改檔的三條規則**(動到 `{PM}` 內任何檔的 subagent 都適用,primer 常備鐵則同步):①**不得定義與內建 alias 同名的 PowerShell function**(`rd` `del` `r` `ls` `cp` `rm` `mv`…):alias 優先於 function,曾因此誤刪整份任務看板;②**先在複本上跑**,確認結果再動正本;③**備份放在被改資料夾之外**(有開本機歷史庫時可省,見 `butler-history.ps1`)。
+- 🔴 **派 subagent 改檔的三條規則**(動到 `{PM}` 內任何檔的 subagent 都適用,primer 常備鐵則同步):①**不得定義與內建 alias 同名的 PowerShell function**(`rd` `del` `r` `ls` `cp` `rm` `mv`…):alias 優先於 function,曾因此誤刪整份任務看板;②**先在複本上跑**,確認結果再動正本;③**備份放在被改資料夾之外**(有開本機歷史庫時可省,見 `butler-history.ps1`)。**另有第四條(A1)批次回報**:subagent 執行期間不逐個回報主窗;全部做完才一次回報。subagent 把結果寫進檔案(路徑由派工訊息指定),主窗只被叫醒一次、讀一份彙總。
+- 📖 **管家與任務窗怎麼分工(白話版)**:`docs/explanation/manager-and-task-windows.md`。新管家 session 想了解整體概念先讀它。
 - **長度門檻只提醒不自動搬**:`/sediment` 發現 `INBOX.md`、`VALIDATION_QUEUE.md` 超過行數、或 board 有列超過天數沒動,只列清單給 user 裁示;門檻在 `personal/butler.cfg`(`limit_inbox_lines` 預設 150、`limit_vq_lines` 預設 300、`limit_board_days` 預設 30)。
 - 🔴 **commit message 規範單一來源 = `core/docs/COMMIT_MESSAGE_RULES.md`**,本檔不摘抄。禁 `Co-Authored-By` 與 `Generated with Claude Code`(已由 butler-hook.sh 強制);長度不在 hook 範圍,收報時抽查。
 - **push 一律等 user 授權;動共用層前核對並行窗。** push 前檢查:若 `personal\RULES.md` 有「push 前」規則,照做。

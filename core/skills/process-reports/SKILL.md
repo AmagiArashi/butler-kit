@@ -8,7 +8,8 @@ description: 收報+mini-sediment(背景監看叫醒或 user 叫)。口語同義
 3. 同步 `ACTIVE_WINDOWS.md`(關窗即移除該列)+ `coordination/status`。
 4. **mini-sediment**:PENDING 已決搬歷史;檢查 board 有沒有殘留的 Done / Review 列,有就搬走。
 5. **收報時檢查**:若 `personal/RULES.md` 有「收報時」規則(例如領域專屬的稽核結果、健檢 gate),逐份核對;缺則回請補。
-6. 回報 user:每份一行重點 + 等 user 的事項清單。
+6. **完工報告 ⇒ 立刻跑結窗檢查**:讀完某窗的完工報告後,接著照 `/close-window` 逐項檢查;全過就由管家自己關窗(不先問 user),缺口才列給 user。未完工的中途報告不關。
+7. 回報 user:每份一行重點(自動關掉的窗註明「已關」)+ 等 user 的事項清單。
 
 ## 收報核對:交付順序
 - 報告有 commit 時,核對 commits 表每一顆都填了「驗收方式」(自證附證據 / user 確認 / 待外部環境驗)與「push 狀態」(已推 / 待授權 / 已推待驗)。缺或對不到驗收紀錄 ⇒ 回請補。
