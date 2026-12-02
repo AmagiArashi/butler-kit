@@ -1170,6 +1170,34 @@ function AcctAddPopup {
   [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '開登入視窗' { AcctAddLogin $st.prot }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '登入完成,匯入' { AcctAddImport; $p.Close() }.GetNewClosure() $true 12))
   [void]$root.Children.Add($row); [void]$p.ShowDialog()
 }
+# Codex accounts (codex addon): one CODEX_HOME folder per login, made by addons\codex\codex-account.ps1 -Login <name>. The login is
+# done in the browser from a separate window; nothing to import afterwards (the folder already is the account). Windows use one
+# with butler-launch.ps1 -CodexAccount <name>; the login every window uses by default stays as it is.
+function CodexAddPopup {
+  $pp = Popup '新增 Codex 帳號' 520; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB '新增一個 Codex 帳號。原本的 Codex 登入與開著的視窗都不受影響。' 13 $C.fg))
+  [void]$root.Children.Add((M (TB '1. 取一個自己認得的名字(英文、數字、- _ .;Codex 不會顯示 email,之後只看得到這個名字)' 12.5 $C.dim) 0 10 0 0))
+  $used = @{}; foreach ($h in @(Get-CodexHomes)) { $used[$h.name] = 1 }; $n = 2; while ($used.ContainsKey("codex$n")) { $n++ }
+  $tb = TextInput '帳號名字'; $tb.MinHeight = 0; $tb.AcceptsReturn = $false; $tb.Text = "codex$n"; [void]$root.Children.Add((M $tb 10 6 0 0))
+  [void]$root.Children.Add((M (TB '2. 按「開登入視窗」→ 瀏覽器打開後用新帳號登入 → 關掉登入視窗 → 回這裡按「登入完成,檢查」(Codex 帳號各有自己的資料夾,不用匯入)' 12.5 $C.dim) 0 10 0 0))
+  [void]$root.Children.Add((M (TB '3. 底部會多出這個帳號的 Codex 格;用過一次才會有用量數字。要讓某個工作窗用它,開窗時加 -CodexAccount <名字>(或跟管家說「這窗用 <名字> 的 Codex」)。' 12.5 $C.dim) 0 8 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  $go = {
+    $nm = $tb.Text.Trim()
+    if ($nm -notmatch '^[A-Za-z0-9_.-]{1,40}$' -or $nm -eq 'default') { Flash '名字只能用英文、數字、- _ .(最多 40 字),也不能叫 default。' $true; return }
+    $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Login $nm 2>&1 | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+    if ($out -match 'login window was opened') { $script:RenderedSig = ''; Flash "已開 Codex 登入視窗($nm):在瀏覽器用新帳號登入,關掉登入視窗後回來按「登入完成,檢查」。" }
+    else { Flash "Codex 登入視窗沒有開成:$out" $true }
+  }.GetNewClosure()
+  $chk = {
+    $nm = $tb.Text.Trim(); $out = ''
+    try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Check $nm 2>&1 | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+    if ($out -match 'logged in: yes') { $script:RenderedSig = ''; Flash "✓ Codex 帳號 $nm 已登入。底部會出現它的格子;工作窗要用它,跟管家說「這窗用 $nm 的 Codex」。"; $p.Close() }
+    else { Flash "Codex 帳號 $nm 還沒登入完成:請在登入視窗完成瀏覽器登入後再按一次。($out)" $true }
+  }.GetNewClosure()
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '開登入視窗' $go $false 12)); [void]$row.Children.Add((Btn '登入完成,檢查' $chk $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
 function AcctSwitchPopup($key, $label, $curLabel, $usage) {
   $pp = Popup '切換 Claude 帳號' 520; $p = $pp.win; $root = $pp.root
   [void]$root.Children.Add((TB "目前使用中:$curLabel" 13 $C.dim))
@@ -1415,6 +1443,12 @@ function QuotaCells($model) {
   foreach ($prov in $provs) {
     # Codex: snapshots are keyed by login folder name; older ones keyed by reset time (w<n>) could split one login in two and are skipped
     $mine = @($snaps | Where-Object { $_.provider -eq $prov -and -not ($prov -eq 'codex' -and "$($_.key)" -match '^w\d+$') } | Sort-Object { [long]$_.asOf } -Descending)
+    if ($prov -eq 'codex') {
+      # every Codex login folder gets a cell, also one that has not been used yet (no snapshot); then the add button
+      $have = @{}; foreach ($sn in $mine) { $have["$($sn.key)"] = 1 }
+      foreach ($h in @(Get-CodexHomes)) { if (-not $have.ContainsKey($h.name)) { $mine += [pscustomobject]@{ provider = 'codex'; key = $h.name; label = $h.name; w5 = $null; r5 = 0; w7 = $null; r7 = 0; asOf = 0; blank = $true } } }
+      $cells += (SbSeg (TB '+ Codex 帳號' 12 $C.dim $false $false) '新增一個 Codex 帳號(另開視窗在瀏覽器登入,不影響原本的 Codex 登入)。' { CodexAddPopup })
+    }
     $liveKey = ''; if ($prov -eq 'codex' -and $model.codex) { $liveKey = $(if ($model.codex.acct) { [string]$model.codex.acct } else { 'default' }); $mine = @(@($mine | Where-Object { "$($_.key)" -eq $liveKey }) + @($mine | Where-Object { "$($_.key)" -ne $liveKey })) }
     $title = $(if ($prov -eq 'claude') { 'Claude' } else { 'Codex' })
     $fig = $null
@@ -1481,6 +1515,11 @@ function QuotaCells($model) {
     foreach ($sn in $mine) {
       $nm = "$title $($sn.label)"
       if ($first -and $fig -and (-not $liveKey -or "$($sn.key)" -eq $liveKey)) { $r5 = $fig.r5; if (-not $r5) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7) { $r7 = $sn.r7 }; $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $fig.extra) }
+      elseif ($prov -eq 'codex') {
+        $cx = $(if ($sn.blank) { '還沒有用量紀錄(用過一次才會有)' } else { '' }); $use = $(if ("$($sn.key)" -eq 'default') { '沒指定帳號的工作窗都用這個登入。' } else { "讓工作窗用它:開窗時加 -CodexAccount $($sn.key)。" })
+        $qc = QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $(if ($sn.asOf) { $sn.asOf } else { $null }) (($cx, $use) -join "`n").Trim()
+        $qc.ToolTip = ([string]$qc.ToolTip) -replace '\(未登入,最後紀錄\)', '(最後紀錄;Codex 帳號可同時使用,沒有切換)'; $cells += $qc
+      }
       else { $cells += (QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $sn.asOf) }
       $first = $false
     }

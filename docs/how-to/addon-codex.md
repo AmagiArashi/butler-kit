@@ -26,7 +26,8 @@
 ## 多個 Codex 帳號
 有第二個 Codex 帳號時,可以讓指定的工作窗改用它。原本的登入叫 `default`,不受影響。
 
-1. 在「終端機」(butler-kit 資料夾)新增帳號,名字自己取(英數字,例 `work2`):
+1. 在控制台底部帳號列按「+ Codex 帳號」→ 取名字 →「開登入視窗」,在瀏覽器用新帳號登入,關掉登入視窗後按「登入完成,檢查」,出現「✓ 已登入」就好了(Codex 帳號各有自己的資料夾,不用匯入)。
+   或在「終端機」(butler-kit 資料夾)新增帳號,名字自己取(英數字,例 `work2`):
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File addons\codex\codex-account.ps1 -Login work2
    ```

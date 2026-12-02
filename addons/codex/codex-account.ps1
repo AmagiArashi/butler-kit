@@ -9,7 +9,8 @@
 # always done by a person. "codex login status" does not show which account it is, so pick names you will recognise.
 # Removing moves the folder to the Recycle Bin (it can be restored). Exit codes: 0 ok, 1 bad input, 3 cancelled.
 # Keep this file ASCII-only (PS 5.1 reads .ps1 in system codepage without BOM).
-param([switch]$List, [string]$Login = '', [string]$Remove = '', [switch]$Yes, [switch]$NoWindow)
+#   -Check <name> prints "logged in: yes" or "logged in: no ..." for one account (the console's "login done, check" button).
+param([switch]$List, [string]$Login = '', [string]$Remove = '', [string]$Check = '', [switch]$Yes, [switch]$NoWindow)
 $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . "$PM\core\tools\butler-config.ps1"
 $slots = $BUTLER.codex_slots_dir
@@ -36,6 +37,13 @@ if ($Login) {
   $cmd = "`$env:CODEX_HOME='$dir'; Write-Host 'Log in to the Codex account for: $Login (a browser opens)'; codex login; Write-Host ''; codex login status; Write-Host 'Done. You can close this window.'"
   Start-Process powershell -ArgumentList '-NoProfile', '-NoExit', '-Command', $cmd
   Write-Output "a login window was opened: finish the browser login with the account you want for '$Login', then check with -List"
+  exit 0
+}
+
+if ($Check) {
+  $h = Get-CodexHomes | Where-Object { $_.name -eq $Check } | Select-Object -First 1
+  if (-not $h) { Write-Output "logged in: no (no account '$Check')"; exit 0 }
+  Write-Output "logged in: $(Test-Login $h.dir)"
   exit 0
 }
 
