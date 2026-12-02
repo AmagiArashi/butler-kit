@@ -17,6 +17,7 @@
 | `update_install` | `on` | `on`、`off` | 新版提醒的說明框提供「更新」按鈕(按了才做)。`off` = 不提供,只能手動更新 | `update_install=off` |
 | `update_api` | `https://api.github.com` | 網址 | zip 安裝查版本、下載時用的 GitHub API 位址 | (通常不用填) |
 | `update_repo` | 官方 repo | `擁有者/名稱` | zip 安裝查新版時問 GitHub 的哪個 repo(git 安裝查的是你自己的 origin,不看這個) | (通常不用填) |
+| `framework_edit_warn` | `on` | `on`、`off` | 管家第一次要改某個框架檔(`core\`、`addons\`、`docs\`、`setup.ps1`、`CLAUDE.md`…)時先擋一次並說明更新會換掉它,請它先跟你確認或改放 `personal\` / 插件;再做一次就放行(每個窗每個檔只提醒一次)。`off` = 不提醒 | `framework_edit_warn=off` |
 | `plugins` | `on` | `on`、`off` | 載入插件(`personal\plugins\` 與 `plugin_dirs`);`off` = 全部不載入。見 [插件](plugins.md) | `plugins=off` |
 | `plugin_dirs` | (無) | 資料夾路徑,`;` 分隔 | 另外放插件的地方(例如自己的私人 repo) | `plugin_dirs=D:\my-plugins` |
 | `special_root` | 見說明 | 資料夾路徑 | 特殊帳號各自的設定資料夾。預設同上規則,結尾 `-special` | (通常不用填) |

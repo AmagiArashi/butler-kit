@@ -240,6 +240,26 @@ PreToolUse)
       fi ;;
   esac ;;
 
+FrameworkGuard)
+  # separate hook entry (matcher Edit|Write|MultiEdit|NotebookEdit), so installs that already have the
+  # Bash|PowerShell PreToolUse entry get it added by setup.
+  # framework-file reminder: an edit to a kit framework file is replaced by the next zip update (and stops a git
+  # update), so the first edit of each such file in a window is refused once with the reason; doing it again passes.
+  # Off: framework_edit_warn=off in personal/butler.cfg.
+  jstr file_path FP; FP=${FP//\\\\//}; FW=''
+  if [[ -n $FP ]]; then
+    L=${FP,,}; R=${PMW,,}; R=${R%/}
+    if [[ $L == "$R"/* ]]; then REL=${FP:${#R}+1}
+      case ${REL,,} in core/*|addons/*|docs/*|setup.ps1|claude.md|readme.md|version|changelog.md) FW=$REL ;; esac
+    fi
+  fi
+  if [[ -n $FW ]] && ! grep -qiE '^[[:space:]]*framework_edit_warn[[:space:]]*=[[:space:]]*off' "$PM/personal/butler.cfg" 2>/dev/null \
+     && ! grep -qxF "$FW" "$LIVE/$SID.fwwarn" 2>/dev/null; then
+    printf '%s\n' "$FW" >> "$LIVE/$SID.fwwarn"; ev framework_warn "$FW"
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[butler] %s 是框架檔:之後更新會換成新版(zip 安裝)或讓更新停下(git 安裝),改動會不見或卡住更新。先跟 user 說明,建議改放 personal 資料夾或做成插件(docs/how-to/customize.md)。user 確定仍要改框架檔,再做一次同樣的編輯即可(本窗同一個檔只提醒一次)。"}}' "$FW"
+    exit 0
+  fi ;;
+
 PostToolUse)
   busyflip post
   jstr tool_name TN; jstr file_path FP; FP=${FP//\\\\//}
