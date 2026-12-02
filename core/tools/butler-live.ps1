@@ -105,11 +105,10 @@ function TranscriptLimit($tp) {
     $acStopped = $false; $resumed = $false
     for ($i = $lines.Length - 1; $i -ge 1; $i--) {   # index 0 may be a cut line
       $l = $lines[$i]; if ($l.Length -lt 20) { continue }
-      # 12-01 fix (windows that stopped a few seconds after an automatic switch got no resume note): Claude Code 2.1.33x ends the
-      # turn normally and then writes a system line "Usage limit reached - set to continue automatically at 7:30pm" (no apiError
-      # entry at all). Switching the login cancels that ("Automatic continue stopped - your login changed or ended"), so the window
-      # waits for a prompt. The time of the "Usage limit reached" line is the refusal time (the later "stopped" line is not: it
-      # comes after the switch). The older apiError form below is still recognised.
+      # (windows stopped this way got no resume note): Claude Code 2.1.33x ends the turn normally and then writes
+      # a system line "Usage limit reached · set to continue automatically at 7:30pm" (no apiError entry at all). Switching the login
+      # cancels that ("Automatic continue stopped · your login changed or ended"), so the window waits for a prompt. The time of the
+      # "Usage limit reached" line is the refusal time (the later "stopped" line is not: it comes after the switch).
       if ($l.Contains('"subtype":"informational"')) {
         if ($l -match '"content":"(Usage limit reached[^"]{0,120})"') {
           $txt = $Matches[1]; $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
@@ -140,15 +139,19 @@ function TranscriptLimit($tp) {
       }
       break
     }
-    # Subagent refusals: a window whose background SUBAGENTS were refused (e.g. on the old login, just before an auto switch) reads
-    # "resets 6am" in their failure notices and stops to wait, though the main thread itself was never refused. The refusal is only visible as a queue-operation
+    # (a window once sat 8 h this way): only its background SUBAGENTS were refused (on the old login, 1 s before the auto switch);
+    # the main thread read "resets 6am" in their failure notices and stopped to wait. The refusal is only visible as a queue-operation
     # "enqueue" line carrying the task-notification ("hit your 5-hour limit ... error type rate_limit"). Counts as a limit stop until the
     # window gets a new prompt (typed by the user or a console note: a "type":"user" line with plain-string content).
     if (-not $val -and -not $resumed) {
       for ($i = $lines.Length - 1; $i -ge 1; $i--) {
         $l = $lines[$i]; if ($l.Length -lt 20) { continue }
-        if ($l.Contains('"type":"user"') -and $l -match '"role":"user","content":"') { break }
-        if ($l.Contains('"type":"queue-operation"') -and $l.Contains('"operation":"enqueue"') -and $l.Contains('rate_limit') -and $l -match "hit your ([^`"\\]{0,60}?)limit([^`"\\]{0,60})") {
+        # 12-02 review #6: when the main thread already sat idle, the failure notice is dequeued at once and written as a plain-string
+        # user line starting with <task-notification>. That is the refusal itself, not a new prompt.
+        $isNotice = $l.Contains('"role":"user","content":"<task-notification>')
+        if ($l.Contains('"type":"user"') -and $l -match '"role":"user","content":"' -and -not $isNotice) { break }   # a real new prompt
+        # 12-02 review #7: only a FAILED subagent notice counts (a summary quoting limit text, e.g. while discussing this code, does not)
+        if ((($l.Contains('"type":"queue-operation"') -and $l.Contains('"operation":"enqueue"')) -or $isNotice) -and $l.Contains('<status>failed') -and $l.Contains('rate_limit') -and $l -match "hit your ([^`"\\]{0,60}?)limit([^`"\\]{0,60})") {
           $txt = "hit your $($Matches[1])limit$($Matches[2])"; $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
           if (-not $at -or ((NowEpoch) - $at) -gt 8 * 86400) { break }   # how long it stays relevant is decided in LoadSessions (6 h, or until its reset)
           $rs = ParseResetAt $txt $at

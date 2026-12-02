@@ -168,8 +168,9 @@ function Live-Owner {
   @{ id = $oid; conf = $conf; how = 'conf-reverted' }
 }
 # one tiny request on the login now in place. ok | limit (refused for usage = login works) | auth (must log in again) | unknown
+$script:ProbeReset = ''   # (review #3/#4): the reset text the check was refused with, passed on to the console ("check-reset:")
 function Test-Login {
-  $ov = "$env:BUTLER_ACCT_PROBE"; if ($ov) { return $ov }
+  $ov = "$env:BUTLER_ACCT_PROBE"; if ($ov) { $pp = $ov.Split('|'); if ($pp.Count -gt 1) { $script:ProbeReset = $pp[1] }; return $pp[0] }
   $exe = Find-ClaudeExe; if (-not $exe -or -not [IO.File]::Exists($exe)) { return 'unknown' }
   $wd = Join-Path $env:TEMP 'butler-account-probe'; [void][IO.Directory]::CreateDirectory($wd)
   $cargs = '-p "Reply with the single word: ok" --restricted --strict-mcp-config --no-session-persistence --model haiku --max-turns 1'
@@ -184,6 +185,7 @@ function Test-Login {
     $txt = "$($so.Result)`n$($se.Result)"
   } catch { return 'unknown' }
   if ($txt -match '(?i)usage limit|hit your .*limit|rate limit|limit reached|resets? (at|in)|spend(ing)? limit|out of (extra )?usage') { return 'limit' }
+    $rm = [regex]::Match($txt, '(?i)(resets?|continue automatically at|at)\s+[^\r\n()]{1,40}'); if ($rm.Success) { $script:ProbeReset = $rm.Value.Trim() }
   if ($txt -match '(?i)not logged in|/login|log ?in again|authenticat|unauthori[sz]ed|\b401\b|\b403\b|oauth|token.*(expired|revoked|invalid)|invalid.*(token|credential|grant)') { return 'auth' }
   if ($p.ExitCode -eq 0) { return 'ok' }
   'unknown'
@@ -363,6 +365,7 @@ if ($Switch) {
   }
   Set-Relogin $t.key $false
   Note "switch $from -> $($t.label) ok=$ok check=$chk"
+  if ($script:ProbeReset) { "check-reset: $($script:ProbeReset)" }
   if ($ok) { "switched: $from -> $($t.label) (login check: $chk)" } else { "credentials switched to $($t.label), but .claude.json keeps reverting (a running window rewrites it)"; exit 2 }
   exit 0
 }

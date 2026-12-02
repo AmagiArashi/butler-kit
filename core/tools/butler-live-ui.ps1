@@ -951,7 +951,7 @@ function BlockAcct($key, $until) {
 # carry on (delivered by butler-note-watcher). Caps: one note per stop, three per window per hour, one limit-driven switch per 2 minutes.
 function LimitWatch($m) {
   # a /login typed in a window swaps the shared login without DoAcctSwitch; treat any change of the active account as a
-  # switch, or refusals that belong to the previous login get blamed on the new one (an account was once marked full for hours that way)
+  # switch, or refusals that belong to the previous login get blamed on the new one (a protected account was once marked full that way)
   try { $ak = (ActiveAcct).key; if ($ak) { if ($script:LastActKey -and $ak -ne $script:LastActKey) { $script:AcctSwitchedAt = [DateTimeOffset]::Now.ToUnixTimeSeconds() }; $script:LastActKey = $ak } } catch {}
   $cfg = AcctAutoCfg; if (-not $cfg.enabled) { return }
   $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
@@ -982,17 +982,24 @@ function LimitWatch($m) {
     $script:AcctSwitchedAt = 0
     try { $ll = @([IO.File]::ReadAllLines("$LIVE\accounts\switch.log") | Where-Object { $_ -match ' switch .* ok=True' }); if ($ll.Count -and $ll[-1] -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { $script:AcctSwitchedAt = [DateTimeOffset]::new([datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)).ToUnixTimeSeconds() } } catch {}
   }
-  $newest = 0; $until = 0; foreach ($s in $stopped) { if ($s.limitAt -gt $newest) { $newest = $s.limitAt }; if ($s.limitResets -gt $until) { $until = $s.limitResets } }
-  # (audit #2): no reset time understood from any refusal -> the block recorded for this login, if it was set for these
-  # refusals (it ends after them). Once that block has run out, the reset has passed.
-  if (-not $until) { $rb = (AcctBlockedRaw)[$act.key]; if ($rb -and $rb -ge $newest) { $until = [long]$rb } }
-  $label = $act.label
-  # 14:24: a 20 s grace let three refusals on the new (full) login pass as "old login" and each got a resume note. A refusal
+  # a 20 s grace let three refusals on the new (full) login pass as "old login" and each got a resume note. A refusal
   # reaches the window within a second or two, so only one that lands within 3 s of the swap belongs to the old login.
-  # the refusal named a reset time that has now passed, so
+  # (review #5): a subagent refusal carries the time its failure notice was queued, not when its request went out; several
+  # notices spread over seconds. 30 s grace for those, or old-login refusals got blamed on the new login.
+  # (review #1/#2): only refusals that belong to the login in place decide, and among them the NEWEST one. Windows that stay
+  # listed without being handled (main thread still busy, waiting for Claude Code's own auto-continue, over the hourly cap) used to
+  # feed old refusals of other accounts into the max: a 3 h block became 5 days, or a stale passed reset hid a fresh refusal.
+  $curRef = @($stopped | Where-Object { $_.limitAt -gt ($script:AcctSwitchedAt + $(if ($_.limitSub) { 30 } else { 3 })) })
+  $newest = 0; $nw = $null; foreach ($s in $curRef) { if ($s.limitAt -gt $newest) { $newest = $s.limitAt; $nw = $s } }
+  $until = 0; if ($nw) { $until = [long]$nw.limitResets }
+  # (audit #2): that refusal's reset not understood -> the block recorded for this login, if it was set for this refusal
+  # (it ends after it). Once that block has run out, the reset has passed.
+  if ($nw -and -not $until) { $rb = (AcctBlockedRaw)[$act.key]; if ($rb -and $rb -ge $newest) { $until = [long]$rb } }
+  $label = $act.label
+  # with no account left, windows queue until a reset: the refusal named a reset time that has now passed, so
   # the login in place has room again — skip blocking / switching and go straight to the resume notes below
   $resetPassed = ($until -gt 0 -and $until -le $now)
-  $refusedHere = (-not $resetPassed -and ($newest -gt ($script:AcctSwitchedAt + 3) -or $fullAfterSwitch))   # refused on the login that is still in place
+  $refusedHere = (-not $resetPassed -and ($curRef.Count -or $fullAfterSwitch))   # refused on the login that is still in place
   # (audit #9): the login in place is blocked (refused earlier, or full after a switch) but nothing moved it: pick again
   $curBlocked = [bool](AcctBlocked)[$act.key]
   if ($refusedHere -or $curBlocked) {
@@ -1016,7 +1023,11 @@ function LimitWatch($m) {
     # (audit #3): the post-switch login check itself was refused for the limit: this account is full too. Block it and let
     # the next round (2 min) pick again, instead of waking every window onto a login that refuses them.
     if ($script:AcctSwitchChk -eq 'limit') {
-      BlockAcct $pick.best.key (SnapReset $pick.best.key $cfg.threshold $now)
+      # 12-02 review #3/#4: block until the reset the check itself was refused with. Without one, 2 h (not 30 min: a blind 30 min woke
+      # every window onto a still-full login when it ran out, and two full accounts with no figures were swapped back and forth)
+      $cu = 0; if ($script:AcctSwitchChkReset) { $cu = ParseResetAt $script:AcctSwitchChkReset $now }
+      if ($cu -le $now) { $cu = [math]::Max((SnapReset $pick.best.key $cfg.threshold $now), $now + 7200) }
+      BlockAcct $pick.best.key $cu
       Flash "已換到 $($pick.best.label),但它的登入檢查也回「額度上限」;先不通知視窗,2 分鐘後再挑下一個帳號。" $true
       return
     }
@@ -1028,11 +1039,11 @@ function LimitWatch($m) {
   foreach ($s in $stopped) {
     # only subagents were refused while the main thread keeps working: it gets the note once it stops (not marked done yet)
     if ($s.limitSub -and $s.state -notin 'waiting', 'idle') { continue }
-    # (audit #4) no switch since this refusal = Claude Code's own "continue automatically" is still armed and fires at the
+    # (audit #4): no switch since this refusal = Claude Code's own "continue automatically" is still armed and fires at the
     # reset. Leave it 5 min to do so (it then writes new lines and stops counting as stopped); note only if it did not.
     if ($s.limitArmed -and $script:AcctSwitchedAt -le ($s.limitAt + 3) -and [long]$s.limitResets -gt 0 -and $now -lt ([long]$s.limitResets + 300)) { continue }
     # already told to resume on this very login after its last reset and refused again: wait for the next swap / reset
-    # (audit #2: only when that reset is known; with none, ln.at -ge 0 skipped it for good)
+    # (12-02 audit #2: only when that reset is known; with none, ln.at -ge 0 skipped it for good)
     $ln = $script:LimitNoteAcct[$s.sid]; if ($ln -and $ln.key -eq $cur.key -and [long]$s.limitResets -gt 0 -and $ln.at -ge [long]$s.limitResets) { $script:LimitDone[$s.sid] = $s.limitAt; continue }
     # (audit #1): over the hourly cap = try again later; it used to be marked done first and was never woken again
     $hist = @($script:LimitSent[$s.sid] | Where-Object { $_ -and ($now - $_) -lt 3600 }); if ($hist.Count -ge 3) { continue }
