@@ -1,6 +1,6 @@
 ﻿# setup.ps1 - butler-kit 安裝 / 附屬功能 / 健檢 / 移除(v0.1.0)。PowerShell 5.1;本檔存成 UTF-8 有 BOM。
 # 用法(在本資料夾):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask              # 一題一題問(6 題),Enter = 預設
+#   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask              # 一題一題問(7 題),Enter = 預設
 #   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Yes [選項]       # 不問,照參數與預設裝(請 Claude 代裝時用這個;不帶 -Ask 也一樣)
 #   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Zip <zip> [-InstallDir C:\work\butler-kit] [選項]   # 從 zip 解壓到正確位置再安裝 / 更新
 #   ... -Launch                                                                       # 安裝 + 健檢全過後,直接開管家與控制台
@@ -11,12 +11,13 @@
 # 選項:-ConfigDir <Claude 設定資料夾,預設 %USERPROFILE%\.claude>  -ProjectsRoot <專案資料夾,預設上一層>
 #       -Projects a,b(只收這些資料夾;不給 = 全部有 .git 的)  -Model opus  -AutoSwitch on|off  -SwitchAt 100
 #       -Protected 名1,名2(特殊帳號)  -ManagerName 管家  -NoExe(不編 exe)  -ForceStatusLine(已有別的狀態列也換成本工具的)
+#       -History on|off(本機歷史庫,預設 off;見 docs\how-to\history.md)
 # 設定檔合併規則:先備份 -> 只新增本工具的 hooks / statusLine / 權限 -> 其他設定一律保留 -> 加了什麼記在 personal\install-manifest.json,
 #   -Uninstall 只拿掉記錄裡的項目。
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [string]$ConfigDir = '', [string]$ProjectsRoot = '', [string[]]$Projects = @(), [string]$Model = '',
-  [ValidateSet('', 'on', 'off')][string]$AutoSwitch = '', [int]$SwitchAt = 0, [string[]]$Protected = @(), [string]$ManagerName = '',
+  [ValidateSet('', 'on', 'off')][string]$AutoSwitch = '', [int]$SwitchAt = 0, [ValidateSet('', 'on', 'off')][string]$History = '', [string[]]$Protected = @(), [string]$ManagerName = '',
   [switch]$Ask, [switch]$Yes, [switch]$NoExe, [switch]$ForceStatusLine, [switch]$Launch,
   [string]$Zip = '', [string]$InstallDir = '',
   [ValidateSet('', 'slack', 'mascot', 'codex', 'gemini')][string]$Addon = '', [switch]$Doctor, [switch]$Uninstall
@@ -46,7 +47,7 @@ if ($Zip) {
   $kitSetup = Get-ChildItem $unz -Recurse -Filter 'setup.ps1' -File | Where-Object { Test-Path (Join-Path $_.DirectoryName 'core\tools\butler-config.ps1') } | Select-Object -First 1
   if (-not $kitSetup) { Write-Output 'zip 裡找不到 butler-kit(要有 setup.ps1 與 core\tools)。'; exit 1 }
   $fw = @{}
-  foreach ($k in 'ConfigDir', 'ProjectsRoot', 'Projects', 'Model', 'AutoSwitch', 'SwitchAt', 'Protected', 'ManagerName', 'Ask', 'Yes', 'NoExe', 'ForceStatusLine', 'Launch') { if ($PSBoundParameters.ContainsKey($k)) { $fw[$k] = $PSBoundParameters[$k] } }
+  foreach ($k in 'ConfigDir', 'ProjectsRoot', 'Projects', 'Model', 'AutoSwitch', 'SwitchAt', 'Protected', 'ManagerName', 'History', 'Ask', 'Yes', 'NoExe', 'ForceStatusLine', 'Launch') { if ($PSBoundParameters.ContainsKey($k)) { $fw[$k] = $PSBoundParameters[$k] } }
   # first install: projects default to the folder above $InstallDir; an update keeps what personal\butler.cfg already says
   if (-not $fw.ContainsKey('ProjectsRoot') -and -not (Test-Path (Join-Path $InstallDir 'personal\butler.cfg'))) { $fw['ProjectsRoot'] = Split-Path $InstallDir -Parent }
   if ($WhatIfPreference) {
@@ -157,6 +158,9 @@ function Run-Doctor {
   if ($miss.Count) { Add-Row 'FAIL' '執行資料' "缺:$($miss -join ', ')(重跑 setup.ps1)" } else { Add-Row 'PASS' '執行資料' 'SoT、coordination、reports、tasks、personal、skills 都在' }
   Add-Row 'INFO' '版本' "$VERSION · $(if (Test-Path (Join-Path $Root '.git')) { 'git clone 安裝' } else { 'zip 安裝' })(更新:控制台按「🆕 新版」→「更新」,或看 docs\how-to\update.md)"
   Add-Row 'INFO' '設定值' "管家名稱=$MgrName · model=$($BUTLER.default_model) · 自動換帳號=$($BUTLER.auto_switch) $($BUTLER.switch_at)%"
+  $hOn = ([string]$BUTLER['history'] -eq 'on'); $hGit = [bool](Get-Command git.exe -ErrorAction SilentlyContinue)
+  if ($hOn -and -not $hGit) { Add-Row 'WARN' '本機歷史庫' 'history=on 但找不到 git:不會存版本(裝 Git for Windows)' }
+  else { Add-Row 'INFO' '本機歷史庫' "$(if ($hOn) { '開' } else { '關' })$(if (Test-Path (Join-Path $Root '.butler-history')) { ' · .butler-history 已建立' })(personal\butler.cfg 的 history=on;說明 docs\how-to\history.md)" }
   $rows | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Output
   if (@($rows | Where-Object { $_.結果 -eq 'FAIL' }).Count) { return 1 } else { return 0 }
 }
@@ -253,27 +257,33 @@ if ($Ask) { Say '一題一題問,直接按 Enter = 用括號裡的預設值。' 
 
 # 題 0:Claude 設定資料夾
 $cfgDefault = $(if ($ConfigDir) { $ConfigDir } else { $BUTLER.claude_config_dir })
-$ConfigDir = Ask-Value '1/6 Claude 設定資料夾(試裝時填一個新的空資料夾)' $cfgDefault
+$ConfigDir = Ask-Value '1/7 Claude 設定資料夾(試裝時填一個新的空資料夾)' $cfgDefault
 # 題 1:專案資料夾
 $prDefault = $(if ($ProjectsRoot) { $ProjectsRoot } elseif ($BUTLER.projects_root) { $BUTLER.projects_root } else { Split-Path $Root -Parent })
-$ProjectsRoot = Ask-Value '2/6 你的專案都放在哪個資料夾?' $prDefault
+$ProjectsRoot = Ask-Value '2/7 你的專案都放在哪個資料夾?' $prDefault
 # 題 2:管哪些專案(掃描有 .git 的子資料夾)
 $found = @(); if (Test-Path $ProjectsRoot) { $found = @(Get-ChildItem $ProjectsRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $Root -and (Test-Path (Join-Path $_.FullName '.git')) }) }
 if ($Projects.Count) { $pick = @($found | Where-Object { $Projects -contains $_.Name }) } else { $pick = $found }
 if ($Ask -and $found.Count) {
-  Say "3/6 找到 $($found.Count) 個專案:"; for ($i = 0; $i -lt $found.Count; $i++) { Say ("   {0,2}. {1}" -f ($i + 1), $found[$i].Name) }
+  Say "3/7 找到 $($found.Count) 個專案:"; for ($i = 0; $i -lt $found.Count; $i++) { Say ("   {0,2}. {1}" -f ($i + 1), $found[$i].Name) }
   $a = Read-Host '   要管哪些?輸入編號(例 1,3)、all = 全部、none = 先不加 [all]'
   if ($a -match '^\s*none\s*$') { $pick = @() } elseif ($a -match '\d') { $pick = @(($a -split '[,\s]+') | Where-Object { $_ -match '^\d+$' } | ForEach-Object { $found[[int]$_ - 1] } | Where-Object { $_ }) }
-} elseif ($Ask) { Say "3/6 $ProjectsRoot 底下沒找到有 .git 的資料夾;之後可在 personal\projects.csv 自己加。" }
+} elseif ($Ask) { Say "3/7 $ProjectsRoot 底下沒找到有 .git 的資料夾;之後可在 personal\projects.csv 自己加。" }
 if (-not $Ask -and -not $found.Count) { Say "  ⚠ $ProjectsRoot 底下沒有找到有 .git 的專案資料夾。專案放在別處就加 -ProjectsRoot <資料夾> 再跑一次,或之後在 personal\projects.csv 自己加。" }
 # 題 3~5
-$Model = Ask-Value '4/6 開新窗預設用哪個 model?(opus / sonnet)' $(if ($Model) { $Model } else { $BUTLER.default_model })
-$AutoSwitch = Ask-Value '5/6 帳號用完時自動換到別的帳號?(on / off)' $(if ($AutoSwitch) { $AutoSwitch } else { $BUTLER.auto_switch })
+$Model = Ask-Value '4/7 開新窗預設用哪個 model?(opus / sonnet)' $(if ($Model) { $Model } else { $BUTLER.default_model })
+$AutoSwitch = Ask-Value '5/7 帳號用完時自動換到別的帳號?(on / off)' $(if ($AutoSwitch) { $AutoSwitch } else { $BUTLER.auto_switch })
 $swDef = $(if ($SwitchAt) { $SwitchAt } else { [int]$BUTLER.switch_at }); $SwitchAt = [int](Ask-Value '   用到幾 % 算用完?(50~100)' $swDef)
 $SwitchAt = [math]::Max(50, [math]::Min(100, $SwitchAt))
 $protDef = $(if ($Protected.Count) { $Protected -join ',' } else { '沒有' })
-$pa = Ask-Value '6/6 有沒有「只能 user 明說才用」的特殊帳號?(帳號名,逗號分開)' $protDef
+$pa = Ask-Value '6/7 有沒有「只能 user 明說才用」的特殊帳號?(帳號名,逗號分開)' $protDef
 $Protected = @(($pa -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne '沒有' -and $_ -ne 'none' })
+# 題 7:本機歷史庫(預設關)。-Yes 不帶 -History = 不動現有設定;新安裝就是關
+$histCur = $(if ([string]$BUTLER['history'] -eq 'on') { 'y' } else { 'N' })
+if ($Ask -and -not $History) {
+  $ha = Ask-Value '7/7 開本機歷史庫?看板、任務、status、reply、personal 每次收報 / 結窗自動存一版,改壞了可還原;只存在本機,不上傳(y / N)' $histCur
+  $History = $(if ($ha -match '^\s*(y|yes|on)\s*$') { 'on' } else { 'off' })
+}
 if (-not $ManagerName) { $ManagerName = $MgrName }
 
 # 1. 執行資料夾(全部在 .gitignore)
@@ -296,9 +306,10 @@ $cfgTxt = @(
   '# butler-kit 個人設定(setup.ps1 產生;可以手改,改完重開控制台)',
   "manager_name=$ManagerName", "default_model=$Model", "claude_config_dir=$ConfigDir", "projects_root=$ProjectsRoot",
   "auto_switch=$AutoSwitch", "switch_at=$SwitchAt") -join "`r`n"
-# 重跑 / 更新時保留其他手改過的設定(show_codex、update_check、window_tag…),只換上面 6 個
+if ($History) { $cfgTxt += "`r`nhistory=$History" }   # only when asked / passed; otherwise an existing history= line is kept below
+# 重跑 / 更新時保留其他手改過的設定(show_codex、update_check、window_tag、history…),只換上面 6 個(有回答 / 有給 -History 時連 history)
 if (Test-Path $cfgP) {
-  $own = 'manager_name', 'default_model', 'claude_config_dir', 'projects_root', 'auto_switch', 'switch_at'
+  $own = @('manager_name', 'default_model', 'claude_config_dir', 'projects_root', 'auto_switch', 'switch_at') + @($(if ($History) { 'history' }))
   $keep = @([IO.File]::ReadAllLines($cfgP, $U8) | Where-Object { $_ -match '^\s*([A-Za-z_]+)\s*=' -and $own -notcontains $Matches[1] })
   if ($keep.Count) { $cfgTxt += "`r`n" + ($keep -join "`r`n") }
 }
@@ -337,15 +348,34 @@ Say "  $($skillSrc.Count) 個 skill"
 
 # 4. 專案層 settings(只在管家資料夾開的窗生效:開機提示 + 歸檔防覆蓋)
 $ps = Join-Path $Root '.claude\settings.json'
+$psTpl = [IO.File]::ReadAllText((Join-Path $Root 'core\templates\settings\project-settings.json'), $U8).Replace('{PM_POSIX}', $RootPosix)
 if (Test-Path $ps) {
-  # keep the file, but refresh the kit's own boot hint (the [BOOT] echo) so an update does not leave old boot steps behind
-  $tplTxt = [IO.File]::ReadAllText((Join-Path $Root 'core\templates\settings\project-settings.json'), $U8)
-  $bootRe = '"command":\s*"cmd /c echo \[BOOT\][^"]*"'
-  $cur = [IO.File]::ReadAllText($ps, $U8); $newBoot = [regex]::Match($tplTxt, $bootRe).Value; $oldBoot = [regex]::Match($cur, $bootRe).Value
-  if ($newBoot -and $oldBoot -and $oldBoot -ne $newBoot) { if (Do-It $ps 'refresh boot hint in project settings') { [IO.File]::WriteAllText($ps, $cur.Replace($oldBoot, $newBoot), $U8); Say '  更新開機提示:.claude\settings.json(其他設定保留)' } }
+  # keep the file, but swap the kit's own boot hint (SessionStart hooks whose command starts with "cmd /c echo [BOOT]") for the
+  # template's. Older kits used matcher "" (fired on compact / resume and in worker windows too) and a longer text; replacing by
+  # prefix, not by exact command string, means an update never leaves the old hint next to the new one. Other hooks are kept.
+  $bootPfx = 'cmd /c echo [BOOT]'
+  $newBoot = @(@(($psTpl | ConvertFrom-Json).hooks.SessionStart) | Where-Object { @(@($_.hooks) | Where-Object { ([string]$_.command).StartsWith($bootPfx) }).Count })
+  $cur = $null; try { $cur = Read-Json $ps } catch { Say "  ⚠ 讀不了 .claude\settings.json($($_.Exception.Message)),開機提示沒有更新" }
+  if ($cur -and $newBoot.Count) {
+    if (-not (Has-Prop $cur 'hooks')) { $cur | Add-Member -NotePropertyName hooks -NotePropertyValue (New-Object PSObject) }
+    $old = @(); if (Has-Prop $cur.hooks 'SessionStart') { $old = @($cur.hooks.SessionStart) }
+    $kept = @(); $oldBoot = @()
+    foreach ($g in $old) {
+      $hs = @(@($g.hooks) | Where-Object { -not ([string]$_.command).StartsWith($bootPfx) })
+      if ($hs.Count -eq @($g.hooks).Count) { $kept += $g } else { $oldBoot += $g; if ($hs.Count) { $g.hooks = $hs; $kept += $g } }
+    }
+    $same = ((ConvertTo-Json -InputObject @($oldBoot) -Depth 16 -Compress) -eq (ConvertTo-Json -InputObject @($newBoot) -Depth 16 -Compress))
+    if ($same) { Say '  保留(已存在):.claude\settings.json' }
+    elseif (Do-It $ps 'replace boot hint in project settings') {
+      Backup-Settings $ps $m
+      $all = @($newBoot) + @($kept)
+      if (Has-Prop $cur.hooks 'SessionStart') { $cur.hooks.SessionStart = $all } else { $cur.hooks | Add-Member -NotePropertyName SessionStart -NotePropertyValue $all }
+      Write-Json $ps $cur; Say '  更新開機提示:.claude\settings.json(只在管家窗新開時提示;其他設定保留)'
+    }
+  }
   else { Say '  保留(已存在):.claude\settings.json' }
 }
-elseif (Do-It $ps 'write project settings') { [IO.File]::WriteAllText($ps, [IO.File]::ReadAllText((Join-Path $Root 'core\templates\settings\project-settings.json'), $U8).Replace('{PM_POSIX}', $RootPosix), $U8) }
+elseif (Do-It $ps 'write project settings') { [IO.File]::WriteAllText($ps, $psTpl, $U8) }
 
 # 5. 使用者層 hooks + statusLine -> <設定資料夾>\settings.json(先備份、只增不刪)
 Say "[4] hooks / statusLine -> $($BUTLER.claude_settings)"

@@ -2,11 +2,11 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "",
+        "matcher": "startup|clear",
         "hooks": [
           {
             "type": "command",
-            "command": "cmd /c echo [BOOT] 執行 CLAUDE.md 開機程序:讀 ACTIVE_WINDOWS+coordination/status 報在飛現況、reports/inbox 未收數、PENDING Open、VALIDATION_QUEUE 摘要,並用 Bash run_in_background 啟動背景監看 core/tools/butler-inbox-watch.sh(不要用 Monitor 工具)。"
+            "command": "cmd /c echo [BOOT] 管家窗:執行 /boot。在飛現況看 ACTIVE_WINDOWS 與 coordination/live/*.state,不要整批讀 coordination/status。工作窗(以 T-xxx primer 開的 session)忽略本訊息,不要跑 /boot。"
           }
         ]
       }

@@ -138,7 +138,7 @@ SessionStart)
   [[ $SRC == compact && -f $LIVE/$SID.state ]] || setstate busy
   ensure_watcher
   if [[ $SRC == compact || $SRC == resume ]]; then
-    echo "[PM live] 本窗剛經過 ${SRC}。開工前先做三件:1) 讀 ${PMW}/coordination/status/<本窗 T 號>.status.md 最後 10 行與其中 HANDOVER 段;2) 列出 ${PMW}/coordination/replies/ 內與本 T 號相關的 reply,逐則對帳「指派給本窗的動作」已做/未做;3) 才接續原工作。此提示不構成任何 push、gitlink bump、刪檔或對外動作的授權。"
+    echo "[PM live] 本窗剛經過 ${SRC}。開工前先做三件:1) 讀 ${PMW}/coordination/status/<本窗 T 號>.status.md 最後 10 行與其中 HANDOVER 段;2) 列出 ${PMW}/coordination/replies/ 內與本 T 號相關的 reply(找不到再看 ${PMW}/coordination/replies_archive/),逐則對帳「指派給本窗的動作」已做/未做;3) 才接續原工作。此提示不構成任何 push、gitlink bump、刪檔或對外動作的授權。"
   fi ;;
 
 UserPromptSubmit)
