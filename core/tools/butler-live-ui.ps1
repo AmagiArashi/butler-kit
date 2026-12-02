@@ -1279,6 +1279,67 @@ function AwayBandUi {
   [void]$row.Children.Add((Btn '知道了' { $script:AwayBand = $null; ForceRender }.GetNewClosure() $true 11))
   [void]$v.Children.Add($row); $b.Child = $v; return $b
 }
+# "該整理了" pill: a zero-token length check every 30 minutes (pure PowerShell, no Claude). Only counts and reports, never moves anything.
+# Limits (personal\butler.cfg, read into $BUTLER): limit_inbox_lines (150) for INBOX.md, limit_vq_lines (300) for VALIDATION_QUEUE.md,
+# limit_board_days (30) for TASK_BOARD.md. A missing file means no warning.
+# TASK_BOARD rows: a row is a table line whose first cell is an ID (not the header / separator). Its last activity = the newest date
+# found in its Next Action column (the header's "Next Action" column, joined to the end of the line): a full yyyy-MM-dd, or a bare
+# MM-dd (both parts two digits; the year is the current one, or the previous one when that would lie in the future). A row without
+# any such date is skipped (no reliable activity date, so no claim).
+function TidyLimit($key, $def) { $n = 0; try { if ([int]::TryParse([string]$BUTLER[$key], [ref]$n) -and $n -gt 0) { return $n } } catch {}; return $def }
+function TidyLineCount($path) { try { if ([IO.File]::Exists($path)) { return [IO.File]::ReadAllLines($path, $U8).Count } } catch {}; return 0 }
+function TidyRowDate($text, [datetime]$today) {   # newest date in a Next Action cell, or $null
+  $best = $null
+  foreach ($mt in [regex]::Matches($text, '(?<![\d-])(20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d-])')) {
+    try { $d = [datetime]::new([int]$mt.Groups[1].Value, [int]$mt.Groups[2].Value, [int]$mt.Groups[3].Value); if ($d -le $today.AddDays(1) -and (-not $best -or $d -gt $best)) { $best = $d } } catch {}
+  }
+  foreach ($mt in [regex]::Matches($text, '(?<![\w.:/-])(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\w-])')) {
+    try {
+      $d = [datetime]::new($today.Year, [int]$mt.Groups[1].Value, [int]$mt.Groups[2].Value); if ($d -gt $today.AddDays(1)) { $d = $d.AddYears(-1) }
+      if (-not $best -or $d -gt $best) { $best = $d }
+    } catch {}
+  }
+  return $best
+}
+function TidyScan($root, [datetime]$today) {   # returns the list of over-limit lines (empty = nothing to tidy)
+  $out = @()
+  $li = TidyLimit 'limit_inbox_lines' 150; $n = TidyLineCount "$root\INBOX.md"; if ($n -gt $li) { $out += "INBOX.md 有 $n 行(上限 $li)" }
+  $lv = TidyLimit 'limit_vq_lines' 300; $n = TidyLineCount "$root\VALIDATION_QUEUE.md"; if ($n -gt $lv) { $out += "VALIDATION_QUEUE.md 有 $n 行(上限 $lv)" }
+  $ld = TidyLimit 'limit_board_days' 30; $bp = "$root\TASK_BOARD.md"
+  try {
+    if ([IO.File]::Exists($bp)) {
+      $idx = -1; $old = @()
+      foreach ($ln in [IO.File]::ReadAllLines($bp, $U8)) {
+        $t = $ln.Trim(); if (-not $t.StartsWith('|')) { continue }
+        $cells = $t.Trim('|').Split('|') | ForEach-Object { $_.Trim() }
+        if ($cells[0] -ieq 'ID') { for ($i = 0; $i -lt $cells.Count; $i++) { if ($cells[$i] -match '^Next Action') { $idx = $i } }; continue }
+        if ($idx -lt 0 -or $cells.Count -le $idx -or -not $cells[0] -or $cells[0] -match '^[-:\s]+$') { continue }
+        $d = TidyRowDate (($cells[$idx..($cells.Count - 1)]) -join '|') $today; if (-not $d) { continue }
+        $days = [int]($today.Date - $d.Date).TotalDays; if ($days -gt $ld) { $old += "$($cells[0])(最後日期 $($d.ToString('yyyy-MM-dd')),$days 天)" }
+      }
+      if ($old.Count) { $out += "TASK_BOARD.md 有 $($old.Count) 列超過 $ld 天沒動:$($old -join '、')" }
+    }
+  } catch {}
+  return , $out
+}
+$script:TidyAt = 0; $script:TidyItems = @()
+function TidyCheck { $n = NowEpoch; if ($script:TidyAt -and ($n - $script:TidyAt) -lt 1800) { return }; $script:TidyAt = $n; $script:TidyItems = @(TidyScan $PM (Get-Date)) }
+function TidyPopup {
+  $pp = Popup '該整理了' 600; $p = $pp.win; $root = $pp.root; $items = @($script:TidyItems)
+  [void]$root.Children.Add((TB '這些檔案已經超過長度上限,建議整理:' 13.5 $C.warn $true))
+  foreach ($it in $items) { [void]$root.Children.Add((M (TB "• $it" 12.5 $C.fg) 0 5 0 0)) }
+  [void]$root.Children.Add((M (TB "這只是長度提醒(每 30 分鐘數一次,不花 token)。按下面的鈕只會留言請$($MgrName)跑 /sediment 第 5 步:把超標項目列給你裁示;不會自動搬動、結案或刪除任何東西。門檻可在 personal\butler.cfg 調整(limit_inbox_lines / limit_vq_lines / limit_board_days)。" 12 $C.dim) 0 10 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  $mdl = $script:Model; $mgrName = $MgrName; $itemsTxt = ($items -join ';')   # captured: a GetNewClosure block does not see $script: variables
+  [void]$row.Children.Add((Btn "請$($MgrName)列出超標項目" {
+    $mg = @($mdl.sessions | Where-Object { $_.task -eq $mgrName -and $_.state -notin 'closed', 'dead' } | Sort-Object updated -Descending) | Select-Object -First 1
+    if (-not $mg) { Flash "找不到開著的$($mgrName)窗,先開$($mgrName)再按。" $true; return }
+    WriteNote $mg ("!sys:控制台長度檢查:" + $itemsTxt + "。請執行 /sediment 第 5 步,只把超標項目列給 user 裁示,不要自動搬動、結案或刪除任何東西。本訊息不構成任何不可逆 / 對外動作的授權。")
+    $p.Close()
+  }.GetNewClosure() $true 12))
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
 # how many backlog items came in today: the lowest count seen today is the base (finished items lower it, new ones raise
 # the count above it). Kept in tmp\butler-backlog.json so a console restart keeps the day's base.
 $script:BlF = "$PM\tmp\butler-backlog.json"; $script:Bl = $null
@@ -1452,6 +1513,7 @@ function Render {
     $nd = BacklogNew $bl[0] $bl[2]; $txt = "$($bl[1]) $($bl[2])" + $(if ($nd -gt 0) { "(今天 +$nd)" } else { '' })
     [void]$Pills.Children.Add((SbSeg (TB $txt 12 $(if ($nd -gt 0) { $C.warn } else { $C.dim }) $false $false) "$($bl[1])的累積總數(不是今天一定要做完)。今天新增 $nd 件。點一下停靠$($MgrName)窗" $toMgr))
   }
+  if ($script:TidyItems.Count) { [void]$Pills.Children.Add((SbSeg (TB '該整理了' 12 $C.warn $false $false) ("以下超過長度上限(每 30 分鐘數一次,不花 token):`n" + ($script:TidyItems -join "`n") + "`n點一下看說明;不會自動搬動任何東西。") { TidyPopup })) }
   foreach ($p in @(@("未收報告 $($model.inbox)", $model.inbox, $false), @("reply 未確認讀取 $($model.unread.Count)", $model.unread.Count, $false), @("requests 未結 $($model.reqs)", $model.reqs, $false), @("對帳差異 $($model.regDiff)", $model.regDiff, $true))) {
     if ($p[1]) { $pc = $C.warn; if ($p[2]) { $pc = $C.crit }; [void]$Pills.Children.Add((SbSeg (TB $p[0] 12 $pc $false $false) "$($MgrName)負責的待辦;點一下停靠$($MgrName)窗" $toMgr)) }
   }
@@ -1685,7 +1747,7 @@ function RenderSig($m) {
   $parts = @([int]((NowEpoch) / 300), $m.wait.Count, $m.perm, $m.inbox, $m.pendOpen, $m.valOpen, $m.reqs, $m.unread.Count, $m.alerts.Count, $m.gone.Count, $m.regDiff, $m.rl5, $m.rl7, $m.rl5Reset, $m.rl7Reset, [int]$m.costSum, $m.schedule.Count, $m.envAt, $script:StageTask, $script:TabPick, "acct|$((ActiveAcct).key)|$((AcctSlots).Count)", $(if ($m.codex) { "$($m.codex.p5)|$($m.codex.p7)|$($m.codex.at)" } else { 'nocodex' }))
   foreach ($ci in $m.close) { $parts += "close|$($ci.task)|$($ci.reviewed)|$($ci.missing -join ',')|$($ci.gaps -join ',')|$($ci.cdAt)|$($ci.cancelled)|$($ci.closing)|$($ci.mcpRecent)|$(if ($ci.manual) { $ci.manual.stage } else { '' })|$($ci.reports.processed.Count)" }
   foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)" }
-  $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
+  $parts += "tidy|$($script:TidyItems.Count)"; $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
   $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
   $parts += "plug|" + ((@(Invoke-ButlerHook $script:BPUi 'sig' @($m)) | ForEach-Object { "$($_.name)=$($_.value)" }) -join ',') + "|err|$(@($m.pluginErr.Keys) -join ',')|$(@($script:BPErr.Keys) -join ',')"   # plugin state changes must re-render
   return ($parts -join ';')
@@ -1885,7 +1947,7 @@ function Tick {
     if ($sh.Err) { Flash "背景更新錯誤:$($sh.Err)" $true }
     if ($sh.Seq -ne $script:RenderedSeq -and $sh.Model) {
       if (MouseHeld) { return }   # try again next second
-      $m = $sh.Model; try { TrackUsage $m } catch {}; try { EvTrack $m } catch {}; $sig = "$(RenderSig $m)|$(EvSig)"
+      $m = $sh.Model; try { TrackUsage $m } catch {}; try { EvTrack $m } catch {}; try { TidyCheck } catch {}; $sig = "$(RenderSig $m)|$(EvSig)"
       $script:Model = $m; $script:RenderedSeq = $sh.Seq
       try { CloseTick $m } catch { Flash "close: $($_.Exception.Message)" $true }
       if ($sig -ne $script:RenderedSig) { $script:RenderedSig = $sig; Render }
