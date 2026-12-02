@@ -182,6 +182,15 @@ if ($CodexAccount -and $CodexAccount -ne 'default') {
   if (-not (Test-Path (Join-Path $codexDir 'auth.json'))) { Write-Error "Codex account '$CodexAccount' is not logged in yet: run addons\codex\codex-account.ps1 -Login $CodexAccount first"; exit 1 }
   $env:CODEX_HOME = $codexDir; $env:BUTLER_CODEX_SLOT = $CodexAccount
 }
+# remember which window uses which extra Codex login (codex-account.ps1 refuses to rename / remove one that is in use)
+if (-not $NoLaunch) {
+  try {
+    $cwf = Join-Path $pmRoot 'coordination\live\accounts\codex-windows.cfg'; $u8c = New-Object System.Text.UTF8Encoding($false)
+    $cwl = @(); if (Test-Path $cwf) { $cwl = @([IO.File]::ReadAllLines($cwf, $u8c) | Where-Object { $_ -and $_ -notmatch ('^' + [regex]::Escape($Task) + '=') }) }
+    if ($env:BUTLER_CODEX_SLOT) { $cwl += "$Task=$env:BUTLER_CODEX_SLOT" }
+    if ($cwl.Count -or (Test-Path $cwf)) { [void][IO.Directory]::CreateDirectory((Split-Path $cwf)); [IO.File]::WriteAllLines($cwf, [string[]]$cwl, $u8c) }
+  } catch {}
+}
 if ($Account) {
   $u8s = New-Object System.Text.UTF8Encoding($false)
   $mainDir = $BUTLER.claude_config_dir; $mainJson = $BUTLER.claude_json

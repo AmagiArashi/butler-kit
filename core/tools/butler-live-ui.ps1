@@ -1198,6 +1198,60 @@ function CodexAddPopup {
   [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '開登入視窗' $go $false 12)); [void]$row.Children.Add((Btn '登入完成,檢查' $chk $true 12))
   [void]$root.Children.Add($row); [void]$p.ShowDialog()
 }
+# one visible entry for everything Codex-account related: list (e-mail, plan, in use), add, and per account rename / remove
+function CodexManagePopup {
+  $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Info -Json | Out-String) } catch {}
+  $arr = @(); try { $arr = @(ConvertFrom-Json $out | ForEach-Object { $_ }) } catch {}
+  $pp = Popup 'Codex 帳號' 600; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB 'Codex 帳號可以同時使用,不用切換:沒指定的工作窗用 default,要用別的就跟管家說「這窗用 <名字> 的 Codex」。' 12.5 $C.dim))
+  foreach ($a in $arr) {
+    $r = HStack; $r.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
+    $nm = TB ([string]$a.name) 13 $C.fg $true $false; $nm.Width = 110; [void]$r.Children.Add($nm)
+    $em = TB $(if ($a.email) { [string]$a.email } elseif ($a.loggedIn) { '(讀不到 email)' } else { '(還沒登入)' }) 12.5 $C.fg $false $false; $em.Width = 240; [void]$r.Children.Add($em)
+    $pl = TB $(if ($a.plan) { [string]$a.plan } else { '—' }) 12.5 $C.dim $false $false; $pl.Width = 60; [void]$r.Children.Add($pl)
+    if ($a.name -ne 'default') { $an = [string]$a.name; [void]$r.Children.Add((Btn '改名 / 移除' { $p.Close(); CodexAcctPopup $an }.GetNewClosure() $false 12)) }
+    else { [void]$r.Children.Add((TB '原本的登入' 12 $C.dim $false $false)) }
+    [void]$root.Children.Add($r)
+    if ($a.usedBy) { [void]$root.Children.Add((M (TB "   使用中:$($a.usedBy)" 12 $C.warn $false $false) 110 0 0 0)) }
+  }
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 16, 0, 0)
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '+ 新增 Codex 帳號' { $p.Close(); CodexAddPopup }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function CodexAcctPopup($name) {
+  $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Info -Json | Out-String) } catch {}
+  $info = $null; try { $arr = ConvertFrom-Json $out; $info = $arr | Where-Object { $_.name -eq $name } | Select-Object -First 1 } catch {}   # PS 5.1: piping the JSON text would give one array object
+  $pp = Popup "Codex 帳號 $name" 520; $p = $pp.win; $root = $pp.root
+  if (-not $info) { [void]$root.Children.Add((TB "讀不到 Codex 帳號 $name 的資料(資料夾可能已經移除)。" 13 $C.warn)) }
+  else {
+    $em = $(if ($info.email) { $info.email } elseif ($info.loggedIn) { '(讀不到 email)' } else { '(還沒登入)' })
+    foreach ($kv in @(@('帳號', $name), @('email', $em), @('方案', $(if ($info.plan) { $info.plan } else { '(用過一次才知道)' })), @('最後使用', $(if ($info.last) { $info.last } else { '(還沒用過)' })), @('使用中的窗', $(if ($info.usedBy) { $info.usedBy } else { '(沒有)' })))) {
+      $r = HStack; [void]$r.Children.Add((M (TB $kv[0] 12.5 $C.dim $false $false) 0 4 0 0)); $r.Children[0].Width = 90; [void]$r.Children.Add((M (TB ([string]$kv[1]) 13 $C.fg $false $false) 0 4 0 0)); [void]$root.Children.Add($r)
+    }
+    [void]$root.Children.Add((M (TB $(if ($name -eq 'default') { '沒指定帳號的工作窗都用這個登入。它是 Codex 原本的登入,不能在這裡改名或移除。' } else { "讓工作窗用它:跟$($MgrName)說「這窗用 $name 的 Codex」(開窗時加 -CodexAccount $name)。" }) 12.5 $C.dim) 0 10 0 0))
+    if ($name -ne 'default') {
+      [void]$root.Children.Add((M (TB '改名(英文、數字、- _ .)' 12.5 $C.dim) 0 12 0 0))
+      $tb = TextInput '新名字'; $tb.MinHeight = 0; $tb.AcceptsReturn = $false; $tb.Text = $name; [void]$root.Children.Add((M $tb 0 4 0 0))
+      $st = @{ armed = $false; rm = $null }
+      $doRen = {
+        $nn = $tb.Text.Trim(); if ($nn -eq $name) { return }
+        $o = ''; try { $o = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Rename $name -To $nn 2>&1 | Out-String).Trim() } catch { $o = "error: $($_.Exception.Message)" }
+        if ($o -match '^renamed') { $script:RenderedSig = ''; Flash "Codex 帳號已改名:$name → $nn"; $p.Close() } elseif ($o -match 'in use: (\S+)') { Flash "改名沒有做:$($Matches[1]) 正在用這個帳號,先關掉那些窗。" $true } else { Flash "改名沒有做:$o" $true }
+      }.GetNewClosure()
+      $doRm = {
+        if (-not $st.armed) { $st.armed = $true; $st.rm.Child.Text = '再按一次,確定移除'; return }
+        $o = ''; try { $o = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Remove $name -Yes 2>&1 | Out-String).Trim() } catch { $o = "error: $($_.Exception.Message)" }
+        if ($o -match 'Recycle Bin') { $script:RenderedSig = ''; Flash "Codex 帳號 $name 已移除(資料夾在資源回收筒,可以還原)。"; $p.Close() } elseif ($o -match 'in use: (\S+)') { Flash "移除沒有做:$($Matches[1]) 正在用這個帳號,先關掉那些窗。" $true } else { Flash "移除沒有做:$o" $true }
+      }.GetNewClosure()
+      $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+      $st.rm = Btn '移除這個帳號' $doRm $false 12
+      [void]$row.Children.Add($st.rm); [void]$row.Children.Add((Btn '改名' $doRen $false 12)); [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
+      [void]$root.Children.Add($row); [void]$p.ShowDialog(); return
+    }
+  }
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12)); [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
 function AcctSwitchPopup($key, $label, $curLabel, $usage) {
   $pp = Popup '切換 Claude 帳號' 520; $p = $pp.win; $root = $pp.root
   [void]$root.Children.Add((TB "目前使用中:$curLabel" 13 $C.dim))
@@ -1447,7 +1501,7 @@ function QuotaCells($model) {
       # every Codex login folder gets a cell, also one that has not been used yet (no snapshot); then the add button
       $have = @{}; foreach ($sn in $mine) { $have["$($sn.key)"] = 1 }
       foreach ($h in @(Get-CodexHomes)) { if (-not $have.ContainsKey($h.name)) { $mine += [pscustomobject]@{ provider = 'codex'; key = $h.name; label = $h.name; w5 = $null; r5 = 0; w7 = $null; r7 = 0; asOf = 0; blank = $true } } }
-      $cells += (SbSeg (TB '+ Codex 帳號' 12 $C.dim $false $false) '新增一個 Codex 帳號(另開視窗在瀏覽器登入,不影響原本的 Codex 登入)。' { CodexAddPopup })
+      $cells += (SbSeg (TB '⚙ Codex 帳號' 12 $C.dim $false $false) '新增、改名、移除 Codex 帳號,也看得到每個帳號的 email 與方案。' { CodexManagePopup })
     }
     $liveKey = ''; if ($prov -eq 'codex' -and $model.codex) { $liveKey = $(if ($model.codex.acct) { [string]$model.codex.acct } else { 'default' }); $mine = @(@($mine | Where-Object { "$($_.key)" -eq $liveKey }) + @($mine | Where-Object { "$($_.key)" -ne $liveKey })) }
     $title = $(if ($prov -eq 'claude') { 'Claude' } else { 'Codex' })
@@ -1514,10 +1568,12 @@ function QuotaCells($model) {
     $first = $true
     foreach ($sn in $mine) {
       $nm = "$title $($sn.label)"
-      if ($first -and $fig -and (-not $liveKey -or "$($sn.key)" -eq $liveKey)) { $r5 = $fig.r5; if (-not $r5) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7) { $r7 = $sn.r7 }; $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $fig.extra) }
+      if ($first -and $fig -and (-not $liveKey -or "$($sn.key)" -eq $liveKey)) { $r5 = $fig.r5; if (-not $r5) { $r5 = $sn.r5 }; $r7 = $fig.r7; if (-not $r7) { $r7 = $sn.r7 }
+        $ck = "$($sn.key)"; $clk = $(if ($prov -eq 'codex') { { CodexAcctPopup $ck }.GetNewClosure() } else { $null }); $ex = $(if ($prov -eq 'codex') { "$($fig.extra)`n最近用的 Codex 帳號;點一下看 email / 改名 / 移除" } else { $fig.extra })
+        $cells += (QuotaCell $nm $true $fig.p5 $r5 $fig.p7 $r7 $fig.at $ex $clk) }
       elseif ($prov -eq 'codex') {
         $cx = $(if ($sn.blank) { '還沒有用量紀錄(用過一次才會有)' } else { '' }); $use = $(if ("$($sn.key)" -eq 'default') { '沒指定帳號的工作窗都用這個登入。' } else { "讓工作窗用它:開窗時加 -CodexAccount $($sn.key)。" })
-        $qc = QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $(if ($sn.asOf) { $sn.asOf } else { $null }) (($cx, $use) -join "`n").Trim()
+        $ck = "$($sn.key)"; $qc = QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $(if ($sn.asOf) { $sn.asOf } else { $null }) (($cx, $use, '點一下看 email / 改名 / 移除') -join "`n").Trim() { CodexAcctPopup $ck }.GetNewClosure()
         $qc.ToolTip = ([string]$qc.ToolTip) -replace '\(未登入,最後紀錄\)', '(最後紀錄;Codex 帳號可同時使用,沒有切換)'; $cells += $qc
       }
       else { $cells += (QuotaCell $nm $first $sn.w5 $sn.r5 $sn.w7 $sn.r7 $sn.asOf) }
