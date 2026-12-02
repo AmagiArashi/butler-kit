@@ -6,6 +6,13 @@
 # 開關:coordination\live\mgr-wake.cfg 的 enabled=on|off(預設 on)。已見檔名記在 tmp\butler-mgr-wake.json(第一次啟動只記不叫)。
 $script:WakeCfg = "$PM\coordination\live\mgr-wake.cfg"; $script:WakeSeenF = "$PM\tmp\butler-mgr-wake.json"; $script:WakeNotifiedF = "$PM\coordination\live\manager-notified.txt"
 $script:WakeSeen = $null; $script:WakePend = @(); $script:WakeFirstAt = 0; $script:WakeLastSent = 0; $script:WakeCheckAt = 0
+# every wake makes the manager re-read its whole context, so new files are gathered and sent as ONE note every N minutes:
+# interval_min=<N> in mgr-wake.cfg (default 10, 1..120). Only this "new file" wake is batched; notes the user types (console /
+# Slack) and resume notes to task windows still go out at once.
+function Wake-Interval {
+  $n = 10; try { foreach ($ln in [IO.File]::ReadAllLines($script:WakeCfg, $U8)) { if ($ln -match '^\s*interval_min\s*=\s*(\d+)') { $n = [int]$matches[1] } } } catch {}
+  return ([math]::Max(1, [math]::Min(120, $n)) * 60)
+}
 function Wake-On { try { foreach ($ln in [IO.File]::ReadAllLines($script:WakeCfg, $U8)) { if ($ln -match '^\s*enabled\s*=\s*off') { return $false } } } catch {}; return $true }
 function Wake-List {
   $out = @()
@@ -51,7 +58,10 @@ function WakePass($m) {
   if (-not $script:WakePend.Count) { return }
   # Workers normally SendMessage the manager themselves; this wake is only the safety net. Wait 3 min, then drop every
   # file that is already handled (moved out) or that the manager transcript has mentioned since it appeared.
-  if (($now - $script:WakeFirstAt) -lt $script:WakeGrace -or ($now - $script:WakeLastSent) -lt 120) { return }
+  # the first new file opens an N-minute window; everything that shows up inside it goes out together, and two wakes are
+  # always at least N minutes apart
+  $iv = Wake-Interval
+  if (($now - $script:WakeFirstAt) -lt [math]::Max($script:WakeGrace, $iv) -or ($now - $script:WakeLastSent) -lt $iv) { return }
   if (-not $mgr) { return }   # no live manager window: keep pending, try again later
   $notified = @{}; try { if ([IO.File]::Exists($script:WakeNotifiedF)) { foreach ($l in [IO.File]::ReadAllLines($script:WakeNotifiedF, $U8)) { if ($l) { $notified[$l.Trim()] = 1 } } } } catch {}   # the manager's own background watch already woke it for these
   $handled = @(); foreach ($n in $script:WakePend) { if ($list0 -notcontains $n -or $notified.ContainsKey($n) -or (Wake-Mentioned $mgr $n $script:WakeMark[$n])) { $handled += $n } }
