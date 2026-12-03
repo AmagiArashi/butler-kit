@@ -8,7 +8,8 @@
 #   projects_root      folder that holds your projects (used by setup / open-worker)
 #   auto_switch        on | off: swap accounts automatically when one is used up (default: on)
 #   switch_at          percent of the 5h / 7d window that counts as used up (default: 100)
-#   show_codex         on | off: Codex usage in the console (setup.ps1 -Addon codex turns it on; default: off)
+#   show_codex         auto | on | off: Codex usage and the Codex account button in the console (default: auto = on when this
+#                      computer has a Codex login, i.e. an auth.json in the Codex folder or in codex_slots_dir; setup -Addon codex sets on)
 #   codex_slots_dir    extra Codex logins, one CODEX_HOME folder each (default: %USERPROFILE%\.codex-slots; addons\codex\codex-account.ps1)
 #   accounts_dir       saved account slots (default: %USERPROFILE%\.claude-accounts, or <claude_config_dir>-accounts when that is not the default)
 #   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
@@ -30,7 +31,7 @@ function Read-ButlerCfg([string]$root) {
     projects_root     = ''
     auto_switch       = 'on'
     switch_at         = '100'
-    show_codex        = 'off'
+    show_codex        = 'auto'
     update_check      = 'on'
     update_repo       = 'AmagiArashi/butler-kit'
     update_install    = 'on'
@@ -68,6 +69,13 @@ function Read-ButlerCfg([string]$root) {
   if (-not $c.Contains('window_tag') -or $null -eq $c.window_tag) { $c.window_tag = '' }
   if (-not $c.window_tag -and -not $c.claude_default) { $c.window_tag = ((Split-Path $d -Leaf) -replace '^\.?claude-?', '' -replace '[^A-Za-z0-9_-]', '') ; if (-not $c.window_tag) { $c.window_tag = 'alt' } }
   if ($c.window_tag -eq 'none') { $c.window_tag = '' }
+  # show_codex=auto: a Codex login on this computer turns the Codex cells on (checks files only, no codex command is run)
+  if ([string]$c.show_codex -notmatch '^(on|off)$') {
+    $c0 = $(if ($env:CODEX_HOME -and -not $env:BUTLER_CODEX_SLOT) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' })
+    $on = [IO.File]::Exists((Join-Path $c0 'auth.json'))
+    if (-not $on -and [IO.Directory]::Exists($c.codex_slots_dir)) { foreach ($s in [IO.Directory]::GetDirectories($c.codex_slots_dir)) { if ([IO.File]::Exists((Join-Path $s 'auth.json'))) { $on = $true; break } } }
+    $c.show_codex = $(if ($on) { 'on' } else { 'off' })
+  }
   return $c
 }
 # Windows opened by butler-* must use the same config folder: set CLAUDE_CONFIG_DIR only when it is not the default one.

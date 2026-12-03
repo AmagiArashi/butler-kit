@@ -1,5 +1,13 @@
 # 版本紀錄
 
+## 未發佈
+
+### 修正
+- **登入過 Codex 卻看不到「⚙ Codex 帳號」**:原本要先跑 `setup.ps1 -Addon codex` 才會出現。現在 `show_codex` 預設是 `auto`:這台電腦登入過 Codex(Codex 資料夾或任一個 Codex 帳號資料夾裡有登入檔),控制台就顯示 Codex 用量和「⚙ Codex 帳號」。不想看到就在 `personal\butler.cfg` 寫 `show_codex=off`。
+
+### 更新後要知道的事
+- 更新後重開控制台才會出現。要讓工作窗真的能呼叫 Codex,仍要照[打開 Codex 功能](docs/how-to/addon-codex.md)註冊一次。
+
 ## v0.3.0(2026-12-03)
 
 ### 新功能

@@ -36,5 +36,5 @@
 | `<設定資料夾>\settings.json` | 先備份成 `settings.json.butler-bak-<時間>`,**只新增** hooks / statusLine(gemini 另加一條權限) |
 | `<設定資料夾>\agents\gemini.md` | 只有 `-Addon gemini` 時 |
 | `<設定資料夾>-accounts\`、`<設定資料夾>-special\` | 設定資料夾不是預設時,帳號存檔與特殊帳號放在它旁邊(加帳號時才產生);預設時是 `%USERPROFILE%\.claude-accounts`、`.claude-special` |
-| `personal\butler.cfg` 的 `show_codex` | 只有 `-Addon codex` 時改成 `on`(控制台才顯示 Codex 用量) |
+| `personal\butler.cfg` 的 `show_codex` | `-Addon codex` 時改成 `on`。沒寫時是 `auto`:這台電腦登入過 Codex,控制台就顯示 Codex 用量與「⚙ Codex 帳號」 |
 | `personal\install-manifest.json` | 記下加了什麼,給 `-Uninstall` 用 |
