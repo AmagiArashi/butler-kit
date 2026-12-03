@@ -1,9 +1,10 @@
 # 版本紀錄
 
-## 未發佈
+## v0.3.0(2026-12-03)
 
 ### 新功能
-- **多個 Codex 帳號**:`addons\codex\codex-account.ps1` 新增 / 列出 / 移除 Codex 登入(一個帳號一個資料夾);開窗加 `-CodexAccount <名字>` 讓那個窗的 Codex 用指定帳號。控制台與查用量分開列出每個帳號。說明:[打開 Codex 功能](docs/how-to/addon-codex.md#多個-codex-帳號)。
+- **多個 Codex 帳號**:`addons\codex\codex-account.ps1` 新增 / 列出 / 改名 / 移除 Codex 登入(一個帳號一個資料夾);開窗加 `-CodexAccount <名字>` 讓那個窗的 Codex 用指定帳號。控制台與查用量分開列出每個帳號。
+- **控制台「⚙ Codex 帳號」**:列出每個帳號的 email 與方案,可以新增、改名、移除(移到資源回收筒,可以還原);有工作窗正在用的帳號不能改名或移除。說明:[打開 Codex 功能](docs/how-to/addon-codex.md#多個-codex-帳號)。
 
 ### 修正
 - **同一個 Codex 帳號在控制台顯示成兩格**:帳號原本用每週重置時間辨認,重置時間一漂移就多出一格。現在用登入資料夾辨認。
