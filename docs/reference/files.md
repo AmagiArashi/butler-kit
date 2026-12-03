@@ -43,6 +43,6 @@
 | `addons\slack\butler-slack-approve.ps1` | 在 Slack 放行權限的 hook(預設不裝) |
 | `addons\mascot\butler-live-mascot.ps1`、`skins\` | 桌面角色與造型圖 |
 | `addons\codex\templates\_inc-codex.md` | Codex 生圖規則(primer 自動帶入) |
-| `addons\codex\codex-account.ps1` | 多個 Codex 帳號:新增 / 列出 / 移除登入(帳號資料夾在 `codex_slots_dir`) |
+| `addons\codex\codex-account.ps1` | 多個 Codex 帳號:新增 / 列出(含 email、方案)/ 改名 / 移除登入(帳號資料夾在 `codex_slots_dir`) |
 | `addons\gemini\gemini-ask.ps1`、`agents\gemini.md` | Gemini 包裝與小幫手定義 |
 - 程式裡的 `'^xoxb-'`、`'^xapp-'` 只是檢查 token 格式的字首,不是 token。
