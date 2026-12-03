@@ -9,7 +9,8 @@
 #   auto_switch        on | off: swap accounts automatically when one is used up (default: on)
 #   switch_at          percent of the 5h / 7d window that counts as used up (default: 100)
 #   show_codex         auto | on | off: Codex usage and the Codex account button in the console (default: auto = on when this
-#                      computer has a Codex login, i.e. an auth.json in the Codex folder or in codex_slots_dir; setup -Addon codex sets on)
+#                      computer has a Codex login, i.e. an auth.json in the Codex folder or in codex_slots_dir; setup -Addon codex sets on).
+#                      auto with no login: only a "+ Codex" entry that sets Codex up from the console; off hides everything Codex
 #   codex_slots_dir    extra Codex logins, one CODEX_HOME folder each (default: %USERPROFILE%\.codex-slots; addons\codex\codex-account.ps1)
 #   accounts_dir       saved account slots (default: %USERPROFILE%\.claude-accounts, or <claude_config_dir>-accounts when that is not the default)
 #   special_root       config folders of protected accounts (default: %USERPROFILE%\.claude-special, or <claude_config_dir>-special)
@@ -69,14 +70,24 @@ function Read-ButlerCfg([string]$root) {
   if (-not $c.Contains('window_tag') -or $null -eq $c.window_tag) { $c.window_tag = '' }
   if (-not $c.window_tag -and -not $c.claude_default) { $c.window_tag = ((Split-Path $d -Leaf) -replace '^\.?claude-?', '' -replace '[^A-Za-z0-9_-]', '') ; if (-not $c.window_tag) { $c.window_tag = 'alt' } }
   if ($c.window_tag -eq 'none') { $c.window_tag = '' }
-  # show_codex=auto: a Codex login on this computer turns the Codex cells on (checks files only, no codex command is run)
-  if ([string]$c.show_codex -notmatch '^(on|off)$') {
-    $c0 = $(if ($env:CODEX_HOME -and -not $env:BUTLER_CODEX_SLOT) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' })
-    $on = [IO.File]::Exists((Join-Path $c0 'auth.json'))
-    if (-not $on -and [IO.Directory]::Exists($c.codex_slots_dir)) { foreach ($s in [IO.Directory]::GetDirectories($c.codex_slots_dir)) { if ([IO.File]::Exists((Join-Path $s 'auth.json'))) { $on = $true; break } } }
-    $c.show_codex = $(if ($on) { 'on' } else { 'off' })
-  }
+  # show_codex=auto: a Codex login on this computer turns the Codex cells on (checks files only, no codex command is run);
+  #   with no login yet the console shows a "+ Codex" entry instead (codex_entry), so Codex can be set up from the console
+  $c.codex_entry = ([string]$c.show_codex -notmatch '^(on|off)$')
+  if ($c.codex_entry) { $c.show_codex = $(if (Test-CodexLogin $c.codex_slots_dir) { 'on' } else { 'off' }) }
   return $c
+}
+# true when this computer has a Codex login: auth.json in the normal Codex folder or in any folder under codex_slots_dir (files only)
+function Test-CodexLogin([string]$slotsDir) {
+  $c0 = $(if ($env:CODEX_HOME -and -not $env:BUTLER_CODEX_SLOT) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' })
+  if ([IO.File]::Exists((Join-Path $c0 'auth.json'))) { return $true }
+  if ($slotsDir -and [IO.Directory]::Exists($slotsDir)) { foreach ($s in [IO.Directory]::GetDirectories($slotsDir)) { if ([IO.File]::Exists((Join-Path $s 'auth.json'))) { return $true } } }
+  return $false
+}
+# show_codex=auto re-checked on every console refresh, so a login made after the console started turns the Codex cells on
+function Butler-CodexOn {
+  if ([string]$BUTLER.show_codex -eq 'on') { return $true }
+  if ($BUTLER.codex_entry -and (Test-CodexLogin $BUTLER.codex_slots_dir)) { $BUTLER.show_codex = 'on'; return $true }
+  return $false
 }
 # Windows opened by butler-* must use the same config folder: set CLAUDE_CONFIG_DIR only when it is not the default one.
 function Set-ButlerClaudeEnv { if ($BUTLER.claude_default) { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:CLAUDE_CONFIG_DIR = $BUTLER.claude_config_dir } }

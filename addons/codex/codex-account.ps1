@@ -9,6 +9,7 @@
 # always done by a person. "codex login status" does not show which account it is, so pick names you will recognise.
 # Removing moves the folder to the Recycle Bin (it can be restored). Exit codes: 0 ok, 1 bad input, 3 cancelled.
 # Keep this file ASCII-only (PS 5.1 reads .ps1 in system codepage without BOM).
+#   -Login default  first login into the normal Codex folder (no copying; the console's "+ Codex" entry uses it).
 #   -Check <name> prints "logged in: yes" or "logged in: no ..." for one account (the console's "login done, check" button).
 #   -Info [-Json]  name, e-mail, plan, last used, windows using it, per account (the console's account popup).
 #   -Rename <old> -To <new>  renames an extra account's folder. Rename / Remove refuse while an open window uses the account.
@@ -65,6 +66,14 @@ function Stop-IfInUse([string]$name, [string]$what) {
   $u = @(Get-UsingTasks $name); if ($u.Count) { Write-Output "in use: $($u -join ',') - close those windows before you $what '$name'"; exit 4 }
 }
 
+if ($Login -eq 'default') {   # first Codex login on this computer: the normal Codex folder (the console's "+ Codex" entry)
+  $dir = (Get-CodexHomes | Where-Object { $_.name -eq 'default' }).dir
+  if (-not (Get-CodexCmd)) { Bad 'codex command not found: install Codex CLI first' }
+  $cmd = "`$env:CODEX_HOME='$dir'; Write-Host 'Log in to Codex (a browser opens)'; codex login; Write-Host ''; codex login status; Write-Host 'Done. You can close this window.'"
+  Start-Process powershell -ArgumentList '-NoProfile', '-NoExit', '-Command', $cmd
+  Write-Output "a login window was opened: finish the browser login, then check with -Check default"
+  exit 0
+}
 if ($Login) {
   Test-Name $Login
   $dir = Join-Path $slots $Login; $src = (Get-CodexHomes | Where-Object { $_.name -eq 'default' }).dir

@@ -1218,6 +1218,39 @@ function CodexManagePopup {
   [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '+ 新增 Codex 帳號' { $p.Close(); CodexAddPopup }.GetNewClosure() $true 12))
   [void]$root.Children.Add($row); [void]$p.ShowDialog()
 }
+# first Codex setup on a computer with no Codex login: install hint, login into the normal Codex folder, register it for work windows
+function CodexSetupPopup {
+  $pp = Popup '加入 Codex' 540; $p = $pp.win; $root = $pp.root
+  $hasCmd = [bool](Get-Command codex -ErrorAction SilentlyContinue)
+  [void]$root.Children.Add((TB '讓工作窗可以呼叫 Codex(生圖、第二意見)。照順序做,做完控制台底部會出現 Codex 用量與「⚙ Codex 帳號」。' 13 $C.fg))
+  $inst = 'npm install -g @openai/codex'
+  [void]$root.Children.Add((M (TB $(if ($hasCmd) { '1. Codex CLI:✓ 已安裝' } else { "1. 先安裝 Codex CLI:在終端機執行 $inst(需要 Node.js),裝好後關掉這個視窗再按一次「+ Codex」。" }) 12.5 $(if ($hasCmd) { $C.dim } else { $C.warn })) 0 10 0 0))
+  [void]$root.Children.Add((M (TB '2. 按「開登入視窗」→ 在瀏覽器登入 Codex(ChatGPT 帳號)→ 關掉登入視窗 → 按「登入完成,檢查」。' 12.5 $C.dim) 0 8 0 0))
+  [void]$root.Children.Add((M (TB '3. 按「註冊給工作窗用」(只要一次):之後新開的工作窗就能呼叫 Codex。' 12.5 $C.dim) 0 8 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12))
+  if (-not $hasCmd) {
+    [void]$row.Children.Add((Btn '複製安裝指令' { try { [Windows.Clipboard]::SetText($inst); Flash "已複製:$inst,貼到終端機執行。" } catch {} }.GetNewClosure() $true 12))
+  } else {
+    $go = {
+      $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Login default 2>&1 | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+      if ($out -match 'login window was opened') { Flash '已開 Codex 登入視窗:在瀏覽器登入,關掉登入視窗後回來按「登入完成,檢查」。' } else { Flash "Codex 登入視窗沒有開成:$out" $true }
+    }.GetNewClosure()
+    $chk = {
+      $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Check default 2>&1 | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+      if ($out -match 'logged in: yes') { $script:RenderedSig = ''; Flash '✓ Codex 已登入。底部會出現 Codex 用量與「⚙ Codex 帳號」;還沒按「註冊給工作窗用」的話記得按一次。' }
+      else { Flash "Codex 還沒登入完成:請在登入視窗完成瀏覽器登入後再按一次。($out)" $true }
+    }.GetNewClosure()
+    $reg = {
+      $out = ''; $ok = $false
+      try { Set-ButlerClaudeEnv; $cl = @(Butler-ClaudeCommand); $exe = $cl[0]; $pre = @($cl | Select-Object -Skip 1)
+        $out = (& $exe @pre mcp add codex -s user -- codex mcp-server 2>&1 | Out-String).Trim(); $ok = ($LASTEXITCODE -eq 0 -or $out -match 'already exists') } catch { $out = "error: $($_.Exception.Message)" }
+      if ($ok) { Flash '✓ 已註冊:之後新開的工作窗就能呼叫 Codex(已開著的窗要重開才會有)。' } else { Flash "註冊沒有成功:$out" $true }
+    }.GetNewClosure()
+    [void]$row.Children.Add((Btn '開登入視窗' $go $false 12)); [void]$row.Children.Add((Btn '登入完成,檢查' $chk $true 12)); [void]$row.Children.Add((Btn '註冊給工作窗用' $reg $false 12))
+  }
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
 function CodexAcctPopup($name) {
   $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Info -Json | Out-String) } catch {}
   $info = $null; try { $arr = ConvertFrom-Json $out; $info = $arr | Where-Object { $_.name -eq $name } | Select-Object -First 1 } catch {}   # PS 5.1: piping the JSON text would give one array object
@@ -1493,7 +1526,7 @@ function QuotaCells($model) {
   # current login and gets the live figures from the model. No snapshot yet => one cell per provider from the model alone.
   $cells = @(); $snaps = @()
   try { $dir = "$LIVE\accounts"; if ([IO.Directory]::Exists($dir)) { foreach ($fp in [IO.Directory]::GetFiles($dir, '*.json')) { try { $snaps += ([IO.File]::ReadAllText($fp, $U8) | ConvertFrom-Json) } catch {} } } } catch {}
-  $provs = @('claude'); if ([string]$BUTLER.show_codex -eq 'on') { $provs += 'codex' }   # Codex cell only with the codex addon
+  $provs = @('claude'); if (Butler-CodexOn) { $provs += 'codex' }   # Codex cells: show_codex=on, or auto with a Codex login on this computer
   foreach ($prov in $provs) {
     # Codex: snapshots are keyed by login folder name; older ones keyed by reset time (w<n>) could split one login in two and are skipped
     $mine = @($snaps | Where-Object { $_.provider -eq $prov -and -not ($prov -eq 'codex' -and "$($_.key)" -match '^w\d+$') } | Sort-Object { [long]$_.asOf } -Descending)
@@ -1583,6 +1616,8 @@ function QuotaCells($model) {
       $first = $false
     }
   }
+  # no Codex login yet (show_codex=auto): one entry to set Codex up from here; show_codex=off hides it
+  if ($provs -notcontains 'codex' -and $BUTLER.codex_entry) { $cells += (SbSeg (TB '+ Codex' 12 $C.dim $false $false) '這台電腦還沒登入 Codex。點一下從這裡登入;登入後底部會出現 Codex 用量與「⚙ Codex 帳號」。不想看到這格:personal\butler.cfg 寫 show_codex=off。' { CodexSetupPopup }) }
   return $cells
 }
 function Render {
@@ -2047,7 +2082,7 @@ function Tick {
     if ($sh.Err) { Flash "背景更新錯誤:$($sh.Err)" $true }
     if ($sh.Seq -ne $script:RenderedSeq -and $sh.Model) {
       if (MouseHeld) { return }   # try again next second
-      $m = $sh.Model; try { TrackUsage $m } catch {}; try { EvTrack $m } catch {}; try { TidyCheck } catch {}; $sig = "$(RenderSig $m)|$(EvSig)"
+      $m = $sh.Model; try { TrackUsage $m } catch {}; try { EvTrack $m } catch {}; try { TidyCheck } catch {}; $sig = "$(RenderSig $m)|$(EvSig)|cx$(Butler-CodexOn)"   # a Codex login made outside the console swaps "+ Codex" for the Codex cells
       $script:Model = $m; $script:RenderedSeq = $sh.Seq
       try { CloseTick $m } catch { Flash "close: $($_.Exception.Message)" $true }
       if ($sig -ne $script:RenderedSig) { $script:RenderedSig = $sig; Render }

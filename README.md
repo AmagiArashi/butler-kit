@@ -4,7 +4,7 @@
 
 - **派發任務**:「管家」視窗幫你開工作視窗、收報告;控制台一眼看到誰在等你。
 - **帳號接力**:一個帳號額度用完,自動換到下一個,視窗接著做。
-- **多個 Codex 帳號**:登入過 Codex 的電腦,控制台多一個「⚙ Codex 帳號」;每個工作窗可以指定用哪個 Codex 帳號,看得到 email 與方案。
+- **多個 Codex 帳號**:控制台底部「+ Codex」可以直接登入 Codex;登入後多一個「⚙ Codex 帳號」,每個工作窗可以指定用哪個 Codex 帳號,看得到 email 與方案。
 
 ## 快速開始
 1. 到 [Releases](https://github.com/AmagiArashi/butler-kit/releases/latest) 下載最新的 `butler-kit-v<版本>.zip`。

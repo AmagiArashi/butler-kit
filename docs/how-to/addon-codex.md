@@ -2,17 +2,26 @@
 
 讓工作視窗呼叫 Codex 生圖或給第二意見。
 
+## 最簡單:從控制台
+還沒登入過 Codex 的電腦,控制台底部帳號列有一格「+ Codex」。點它,照小視窗的三步做:
+1. 沒裝 Codex CLI 時,按「複製安裝指令」,貼到終端機執行(需要 Node.js),裝好再點一次「+ Codex」。
+2. 按「開登入視窗」→ 在瀏覽器登入 → 關掉登入視窗 → 按「登入完成,檢查」。
+3. 按「註冊給工作窗用」(只要一次)。之後新開的工作窗就能呼叫 Codex。
+
+**做到了**:「+ Codex」自己換成 Codex 用量和「⚙ Codex 帳號」,不用重開控制台。
+
+## 從終端機
 **開始前**
 - [ ] 已裝 Codex CLI 並登入過一次
 
 **大約需要**:3 分鐘
 
-## 步驟
+### 步驟
 1. 在「終端機」(butler-kit 資料夾),檢查並取得註冊指令:
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Addon codex
    ```
-   **做到了**:畫面印出一行 `claude mcp add codex …`,並說控制台會顯示 Codex 用量。(登入過 Codex 的電腦,不跑這步控制台也會顯示 Codex 用量與「⚙ Codex 帳號」;沒登入過 Codex 的人控制台完全不會出現 Codex。)
+   **做到了**:畫面印出一行 `claude mcp add codex …`,並說控制台會顯示 Codex 用量。(登入過 Codex 的電腦,不跑這步控制台也會顯示 Codex 用量與「⚙ Codex 帳號」;沒登入過 Codex 的電腦只會看到「+ Codex」。)
 2. (選用:)用的是試裝的設定資料夾時,先在同一個終端機打:
    ```
    set CLAUDE_CONFIG_DIR=C:\Users\<你>\.claude-butlertest

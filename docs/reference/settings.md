@@ -12,7 +12,7 @@
 | `auto_switch` | `on` | `on`、`off` | 帳號用完自動換(沒有 `auto.cfg` 時的預設) | `auto_switch=off` |
 | `switch_at` | `100` | 50~100 | 用到幾 % 算用完;100 = 被拒才換 | `switch_at=95` |
 | `accounts_dir` | 見說明 | 資料夾路徑 | 存帳號登入的地方。預設:設定資料夾是預設時 `%USERPROFILE%\.claude-accounts`,否則 `<設定資料夾>-accounts` | (通常不用填) |
-| `show_codex` | `auto` | `auto`、`on`、`off` | 控制台顯示 Codex 用量與「⚙ Codex 帳號」。`auto` = 這台電腦登入過 Codex 就顯示 | `show_codex=off` |
+| `show_codex` | `auto` | `auto`、`on`、`off` | 控制台顯示 Codex 用量與「⚙ Codex 帳號」。`auto` = 這台電腦登入過 Codex 就顯示;還沒登入過時只顯示「+ Codex」,點了從控制台登入。`off` = 完全不顯示 | `show_codex=off` |
 | `codex_slots_dir` | `%USERPROFILE%\.codex-slots` | 資料夾路徑 | 第二個以後的 Codex 帳號放在這裡,一個帳號一個資料夾(見[打開 Codex 功能](../how-to/addon-codex.md#多個-codex-帳號)) | (通常不用填) |
 | `window_tag` | 見說明 | 英數字、`none` | 加在視窗標題後的標記 ` [標記]`,讓同一台電腦上兩套安裝的控制台只找自己的窗。預設:設定資料夾是預設時不加,否則用設定資料夾名(例 `butlertest`);`none` = 不加 | `window_tag=lab` |
 | `update_check` | `on` | `on`、`off` | 控制台一天查一次有沒有新版,有就在上方顯示「🆕 新版」;只提醒、不會自動更新。`off` = 不連線查 | `update_check=off` |
