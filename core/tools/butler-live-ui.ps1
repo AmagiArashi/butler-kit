@@ -1498,6 +1498,9 @@ function QuotaCells($model) {
     # Codex: snapshots are keyed by login folder name; older ones keyed by reset time (w<n>) could split one login in two and are skipped
     $mine = @($snaps | Where-Object { $_.provider -eq $prov -and -not ($prov -eq 'codex' -and "$($_.key)" -match '^w\d+$') } | Sort-Object { [long]$_.asOf } -Descending)
     if ($prov -eq 'codex') {
+      # a login folder removed elsewhere (Explorer, another console) leaves its usage snapshot behind: only folders that still exist
+      #   get a cell (the snapshot file is left alone, so the cell comes back if the folder is restored)
+      try { $hn = @{}; foreach ($h in @(Get-CodexHomes)) { $hn[$h.name] = 1 }; if ($hn.Count) { $mine = @($mine | Where-Object { $hn.ContainsKey("$($_.key)") }) } } catch {}
       # every Codex login folder gets a cell, also one that has not been used yet (no snapshot); then the add button
       $have = @{}; foreach ($sn in $mine) { $have["$($sn.key)"] = 1 }
       foreach ($h in @(Get-CodexHomes)) { if (-not $have.ContainsKey($h.name)) { $mine += [pscustomobject]@{ provider = 'codex'; key = $h.name; label = $h.name; w5 = $null; r5 = 0; w7 = $null; r7 = 0; asOf = 0; blank = $true } } }
