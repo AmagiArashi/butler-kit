@@ -4,6 +4,7 @@
 
 - **派發任務**:「管家」視窗幫你開工作視窗、收報告;控制台一眼看到誰在等你。
 - **帳號接力**:一個帳號額度用完,自動換到下一個,視窗接著做。
+- **多個 Codex 帳號**:登入過 Codex 的電腦,控制台多一個「⚙ Codex 帳號」;每個工作窗可以指定用哪個 Codex 帳號,看得到 email 與方案。
 
 ## 快速開始
 1. 到 [Releases](https://github.com/AmagiArashi/butler-kit/releases/latest) 下載最新的 `butler-kit-v<版本>.zip`。
@@ -41,10 +42,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 | 先試裝,不動平常的 Claude | [先試裝](docs/how-to/test-install.md) |
 | 開一個工作窗 | [開一個工作窗](docs/how-to/open-worker.md) |
 | 加帳號 / 自動換帳號 | [新增帳號](docs/how-to/add-account.md)、[帳號自動接力](docs/how-to/auto-switch.md) |
+| 多個 Codex 帳號 / 和 Claude 帳號差在哪 | [多個 Codex 帳號](docs/how-to/addon-codex.md#多個-codex-帳號)、[為什麼不一樣](docs/how-to/addon-codex.md#claude-帳號和-codex-帳號為什麼不一樣) |
 | 桌面角色 / Slack / Codex / Gemini | [mascot](docs/how-to/addon-mascot.md)、[slack](docs/how-to/addon-slack.md)、[codex](docs/how-to/addon-codex.md)、[gemini](docs/how-to/addon-gemini.md) |
 | 更新 / 移除 | [更新](docs/how-to/update.md)、[客製化又能一直更新](docs/how-to/customize.md)、[移除](docs/how-to/uninstall.md) |
 | 查參數、設定、指令、檔案 | [setup 參數](docs/reference/setup-options.md)、[設定值](docs/reference/settings.md)、[指令](docs/reference/commands.md)、[檔案](docs/reference/files.md) |
-| 了解原理 | [運作方式](docs/explanation/how-it-works.md) |
+| 了解原理 | [管家與任務窗:誰做什麼](docs/explanation/manager-and-task-windows.md)、[運作方式](docs/explanation/how-it-works.md) |
 | 資安風險與注意事項 | [資安](docs/explanation/security.md) |
 | 出問題了 | [疑難排解](docs/troubleshooting.md) |
 

@@ -1,6 +1,7 @@
 # 新增一個帳號
 
 做完後,控制台底部會多一格這個帳號,可以點它切換。
+(這裡講的是 Claude 帳號。Codex 帳號的用法不一樣,見[多個 Codex 帳號](addon-codex.md#多個-codex-帳號)與[為什麼不一樣](addon-codex.md#claude-帳號和-codex-帳號為什麼不一樣)。)
 
 **開始前**
 - [ ] 已完成[開始使用](../getting-started.md),控制台開著
