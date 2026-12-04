@@ -13,11 +13,13 @@
 #   -Check <name> prints "logged in: yes" or "logged in: no ..." for one account (the console's "login done, check" button).
 #   -Info [-Json]  name, e-mail, plan, last used, windows using it, per account (the console's account popup).
 #   -Rename <old> -To <new>  renames an extra account's folder. Rename / Remove refuse while an open window uses the account.
+#   -Remove <name> -Force  removes it anyway (the console's "force remove") and prints "forced while in use: <tasks>" so the
+#   caller can tell those windows. Rename has no -Force.
 # E-mail: Codex has no command that shows it, so -Info / -List read ONLY the e-mail claim of the id_token in that folder's auth.json
 # (decoded locally; no token is printed, stored or sent anywhere). Windows using an account: butler-launch.ps1 -CodexAccount writes
 # coordination\live\accounts\codex-windows.cfg (task=account); a task counts while a claude.exe started with --name <task> runs.
 param([switch]$List, [string]$Login = '', [string]$Remove = '', [string]$Check = '', [switch]$Info, [string]$Rename = '', [string]$To = '',
-      [switch]$Json, [switch]$Yes, [switch]$NoWindow)
+      [switch]$Json, [switch]$Yes, [switch]$NoWindow, [switch]$Force)
 $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . "$PM\core\tools\butler-config.ps1"
 $slots = $BUTLER.codex_slots_dir
@@ -122,7 +124,8 @@ if ($Remove) {
   Test-Name $Remove
   $dir = Join-Path $slots $Remove
   if (-not (Test-Path $dir)) { Bad "no Codex account '$Remove' in $slots" }
-  Stop-IfInUse $Remove 'remove'
+  $forcedFrom = @()
+  if ($Force) { $forcedFrom = @(Get-UsingTasks $Remove) } else { Stop-IfInUse $Remove 'remove' }
   if (-not $Yes) {
     $a = Read-Host "Move Codex account '$Remove' ($dir) to the Recycle Bin? Type the name to confirm"
     if ($a -ne $Remove) { Write-Output 'cancelled'; exit 3 }
@@ -131,6 +134,7 @@ if ($Remove) {
   [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($dir, 'OnlyErrorDialogs', 'SendToRecycleBin')
   $snap = Join-Path $PM "coordination\live\accounts\codex-$Remove.json"; if (Test-Path $snap) { Remove-Item -LiteralPath $snap }   # its saved usage cell goes too
   Write-Output "moved to the Recycle Bin: $dir"
+  if ($forcedFrom.Count) { Write-Output "forced while in use: $($forcedFrom -join ',')" }
   exit 0
 }
 

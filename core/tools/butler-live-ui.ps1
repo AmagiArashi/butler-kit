@@ -1212,7 +1212,7 @@ function CodexManagePopup {
     if ($a.name -ne 'default') { $an = [string]$a.name; [void]$r.Children.Add((Btn '改名 / 移除' { $p.Close(); CodexAcctPopup $an }.GetNewClosure() $false 12)) }
     else { [void]$r.Children.Add((TB '原本的登入' 12 $C.dim $false $false)) }
     [void]$root.Children.Add($r)
-    if ($a.usedBy) { [void]$root.Children.Add((M (TB "   使用中:$($a.usedBy)" 12 $C.warn $false $false) 110 0 0 0)) }
+    if ($a.usedBy) { [void]$root.Children.Add((M (TB "   使用中:$($a.usedBy),不建議刪除" 12 $C.warn $false $false) 110 0 0 0)) }
   }
   $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 16, 0, 0)
   [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12)); [void]$row.Children.Add((Btn '+ 新增 Codex 帳號' { $p.Close(); CodexAddPopup }.GetNewClosure() $true 12))
@@ -1251,6 +1251,20 @@ function CodexSetupPopup {
   }
   [void]$root.Children.Add($row); [void]$p.ShowDialog()
 }
+# after a force remove: leave a note for each live window that used the removed account (delivered on its next prompt)
+function CodexForceDone($name, $tasks) {
+  $told = @(); $miss = @()
+  foreach ($t in @($tasks)) {
+    $s = @($script:Model.sessions) | Where-Object { $_.task -eq $t -and $_.state -notin 'dead', 'closed' } | Select-Object -First 1
+    if (-not $s) { $miss += $t; continue }
+    try { [IO.File]::AppendAllText("$LIVE\$($s.sid).note", "$(NowEpoch)|[控制台] user 已強制移除本窗使用的 Codex 帳號 $name(資料夾在資源回收筒)。本窗之後請停用 Codex:不要再用 Codex 生圖或派 Codex 子代理;需要產圖先在窗內問 user。此訊息不構成任何授權。`n", $U8); $told += $t } catch { $miss += $t }
+  }
+  $script:RenderedSig = ''
+  $fm = "Codex 帳號 $name 已強制移除(資料夾在資源回收筒,可以還原)。"
+  if ($told.Count) { $fm += "已留言通知 $($told -join '、') 停用 Codex。" }
+  if ($miss.Count) { $fm += "$($miss -join '、') 沒留到言(找不到活著的 session)。" }
+  Flash $fm
+}
 function CodexAcctPopup($name) {
   $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Info -Json | Out-String) } catch {}
   $info = $null; try { $arr = ConvertFrom-Json $out; $info = $arr | Where-Object { $_.name -eq $name } | Select-Object -First 1 } catch {}   # PS 5.1: piping the JSON text would give one array object
@@ -1277,8 +1291,27 @@ function CodexAcctPopup($name) {
         if ($o -match 'Recycle Bin') { $script:RenderedSig = ''; Flash "Codex 帳號 $name 已移除(資料夾在資源回收筒,可以還原)。"; $p.Close() } elseif ($o -match 'in use: (\S+)') { Flash "移除沒有做:$($Matches[1]) 正在用這個帳號,先關掉那些窗。" $true } else { Flash "移除沒有做:$o" $true }
       }.GetNewClosure()
       $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
-      $st.rm = Btn '移除這個帳號' $doRm $false 12
-      [void]$row.Children.Add($st.rm); [void]$row.Children.Add((Btn '改名' $doRen $false 12)); [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
+      $st.rm = Btn '移除這個帳號' $doRm $false 12; $ren = Btn '改名' $doRen $false 12
+      if ($info.usedBy) {
+        # in use: rename / remove are greyed out up front (no wait for the script to refuse); a two-step force remove is offered
+        $used = [string]$info.usedBy
+        foreach ($b in @($st.rm, $ren)) { $b.IsEnabled = $false; $b.Opacity = 0.4; $b.Cursor = [Windows.Input.Cursors]::Arrow; $b.ToolTip = "$used 正在用這個帳號;先關掉那些窗才能改名或移除。"; [Windows.Controls.ToolTipService]::SetShowOnDisabled($b, $true) }
+        $tb.IsEnabled = $false
+        [void]$root.Children.Add((M (TB "使用中:$used,不建議刪除。要改名或移除,先關掉那些窗。" 12.5 $C.warn) 0 10 0 0))
+        $fw = M (TB "強制移除會:①把資料夾移到資源回收筒(可以還原);②$used 之後用 Codex 生圖或派 Codex 子代理都會失敗;③控制台會留言通知 $used 停用 Codex。" 12.5 $C.crit) 0 8 0 0
+        $fw.Visibility = 'Collapsed'; [void]$root.Children.Add($fw)
+        $fst = @{ armed = $false; b = $null }
+        $doForce = {
+          if (-not $fst.armed) { $fst.armed = $true; $fw.Visibility = 'Visible'; $fst.b.Child.Text = '確定強制移除'; return }
+          $o = ''; try { $o = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\addons\codex\codex-account.ps1" -Remove $name -Yes -Force 2>&1 | Out-String).Trim() } catch { $o = "error: $($_.Exception.Message)" }
+          if ($o -notmatch 'Recycle Bin') { Flash "強制移除沒有做:$o" $true; return }
+          $tasks = @(); if ($o -match 'forced while in use: (\S+)') { $tasks = @($Matches[1] -split ',') }
+          CodexForceDone $name $tasks; $p.Close()
+        }.GetNewClosure()
+        $fst.b = Btn '強制移除…' $doForce $false 12; $fst.b.Child.Foreground = (Br $C.crit)
+        [void]$row.Children.Add($fst.b)
+      }
+      [void]$row.Children.Add($st.rm); [void]$row.Children.Add($ren); [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $true 12))
       [void]$root.Children.Add($row); [void]$p.ShowDialog(); return
     }
   }
