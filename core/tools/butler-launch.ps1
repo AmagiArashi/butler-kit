@@ -21,7 +21,11 @@
 param([Parameter(Mandatory)][string]$Task,[Parameter(Mandatory)][Alias('Game')][string]$Project,
       [string]$Model='',[string]$Primer='',
       [string]$Desc='',[string]$Dir='',[string]$Note='',[string]$Reply='',[string]$TabColor='',[switch]$NoTabColor,
-      [string]$Resume='',[switch]$NoLaunch,[string]$RegFile='',[string]$Account='',[string]$CodexAccount='')
+      [string]$Resume='',[switch]$NoLaunch,[string]$RegFile='',[string]$Account='',[string]$CodexAccount='',[string]$Kind='')
+# -Kind <window type> = the primer template the window was made from (consultant / bugfix / tool / feature / doc, or the name of a
+#   template in personal\templates or addons\*\templates). Written into the ACTIVE_WINDOWS row ("kind=<x>" at the start of the note
+#   cell) so the manager sees the type when closing the window. Not given -> kind=? and the manager treats the window like a
+#   consultant one: ask the user before closing. consultant windows also get the base rules without the fix / acceptance section.
 # -CodexAccount <name> runs THIS window's Codex (codex mcp-server) on another Codex login: a folder under codex_slots_dir made by
 #   addons\codex\codex-account.ps1 -Login <name>. Sets CODEX_HOME for claude, which its MCP child inherits. 'default' or empty = normal login.
 # -Account <name> runs THIS window on a protected account that lives in its own config dir
@@ -47,6 +51,10 @@ $csv = Join-Path $pmRoot 'personal\projects.csv'; $projDir = ''
 if (Test-Path $csv) { foreach ($row in (Import-Csv $csv -Encoding UTF8)) { if ($(if ($row.project) { $row.project } else { $row.game }) -eq $Project) { if ($row.dir) { $projDir = $row.dir }; if ($row.name -and $row.name -ne [string]([char]0x5F85 + [char]0x586B)) { $projectName = $row.name } } } }   # "game" = column name before v0.1.0
 $dir = if ($Dir) { $Dir } elseif ($projDir) { $projDir } elseif ($Project -eq 'PM') { $pmRoot } else { '' }
 if (-not $dir) { Write-Error "no working dir for '$Project': pass -Dir, or add a line '$Project,<name>,<dir>' to personal\projects.csv"; exit 1 }
+$KINDS = @(@((Join-Path $pmRoot 'core\templates\primer'), (Join-Path $pmRoot 'personal\templates')) + @(Get-ChildItem (Join-Path $pmRoot 'addons') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'templates' }) |
+  Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Filter '*.md' -File } | Where-Object { $_.BaseName -notlike '_*' -and $_.BaseName -ne 'README' } | ForEach-Object { $_.BaseName.ToLowerInvariant() } | Sort-Object -Unique)
+if ($Kind -and $KINDS -notcontains $Kind.ToLowerInvariant()) { Write-Error ("bad -Kind '{0}': one of {1}" -f $Kind, ($KINDS -join ', ')); exit 1 }
+$kindTag = if ($Kind) { $Kind.ToLowerInvariant() } else { '?' }
 if (-not (Test-Path $dir))    { Write-Error "working dir not found: $dir"; exit 1 }
 if ($Primer -and -not (Test-Path $Primer)) { Write-Error "primer not found: $Primer"; exit 1 }
 if ($Reply -and -not (Test-Path $Reply)) { Write-Error "reply not found: $Reply"; exit 1 }
@@ -101,9 +109,18 @@ if ($Primer -and -not (Test-Path (Join-Path $dir 'CLAUDE.local.md'))) {
   $pt = [IO.File]::ReadAllText($Primer, $utf8b)
   if ($pt.IndexOf('<!-- butler-base-rules -->') -lt 0) {
     $nlb = if ($pt.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $bt = ((([IO.File]::ReadAllText($basePath, $utf8b)).TrimEnd() -split "\r?\n") -join $nlb).Replace('{PM}', $pmRoot)
+    # -Kind: drop the sections this kind of window never needs. A section = a "### " heading up to the next "##" heading.
+    #   Headings are matched with \u escapes so this file stays ASCII: \u4FEE\u932F = the fix / acceptance section.
+    $skipPat = @(); if ($kindTag -eq 'consultant') { $skipPat += '^### \u4FEE\u932F' }
+    $bl = New-Object System.Collections.Generic.List[string]; $skipping = $false; $skipped = @()
+    foreach ($x in (([IO.File]::ReadAllText($basePath, $utf8b)).TrimEnd() -split "\r?\n")) {
+      if ($x -match '^##') { $skipping = $false; foreach ($sp in $skipPat) { if ($x -match $sp) { $skipping = $true; $skipped += $x.Substring(4) } } }
+      if (-not $skipping) { $bl.Add($x) }
+    }
+    if ($skipped.Count) { $bl.Add(''); $bl.Add("<!-- butler-launch kind=$kindTag`: base rules sections left out: " + ($skipped -join ' | ') + ' -->') }
+    $bt = (($bl.ToArray() -join $nlb).TrimEnd()).Replace('{PM}', $pmRoot)
     [IO.File]::WriteAllText($Primer, ($pt.TrimEnd() + $nlb + $nlb + $bt + $nlb), $utf8b)
-    Write-Output "base rules appended to primer (no CLAUDE.local.md in $dir)"
+    Write-Output ("base rules appended to primer (no CLAUDE.local.md in $dir)" + $(if ($skipped.Count) { "; kind=$kindTag left out $($skipped.Count) section(s)" } else { '' }))
   }
 }
 $wrench = [char]::ConvertFromUtf32(0x1F527)   # wrench emoji, built at runtime (ASCII-safe source)
@@ -239,6 +256,17 @@ $prompt = ($task1 + 'Always converse with the user in Traditional Chinese as use
 function WtArg([string]$s) { $s = $s -replace ';', '\;'; if ($s -match '[\s"]' -or $s -eq '') { $s = '"' + ($s -replace '(\\+)$', '$1$1') + '"' }; return $s }
 $claudeArgs = @(Butler-ClaudeCommand);   # claude.exe, or cmd.exe /c claude.cmd (npm install)
  if ($Resume) { $claudeArgs += @('--resume', $Resume) }
+# A window whose working dir is this kit folder (or below it) would auto-load the manager's CLAUDE.md and the manager's
+#   auto-memory index (nothing a worker needs, and it reads as the manager's rules). --settings adds, for this window only,
+#   claudeMdExcludes (absolute path of that CLAUDE.md) and autoMemoryEnabled=false; no settings file, CLAUDE.md or memory is
+#   changed and the manager window is not affected. The file is rewritten at every launch; -Resume gets it as well.
+$dirFull = [IO.Path]::GetFullPath($dir).TrimEnd('\'); $rootFull = $pmRoot.TrimEnd('\')
+if ($dirFull -ieq $rootFull -or $dirFull.StartsWith($rootFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+  $wset = Join-Path $pmRoot 'coordination\live\launch\worker-settings.json'
+  $wsv = [ordered]@{ claudeMdExcludes = @(((Join-Path $pmRoot 'CLAUDE.md') -replace '\\', '/')); autoMemoryEnabled = $false }
+  if (-not $NoLaunch) { [void][IO.Directory]::CreateDirectory((Split-Path $wset)); [IO.File]::WriteAllText($wset, ($wsv | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false))) }
+  $claudeArgs += @('--settings', $wset)
+}
 $claudeArgs += @('--model', $Model, '--name', $Task, $prompt)
 $cmd = ($claudeArgs | ForEach-Object { WtArg $_ }) -join ' '
 # wrap in cmd so the tab exit code is 0 (see note (4)); embedded quotes are escaped for wt.exe's own command-line parsing
@@ -255,7 +283,7 @@ if (-not $hasRow) {
   $mbox = [char]::ConvertFromUtf32(0x1F4EE)   # postbox emoji = the marker the manager fills with the pipe address
   $gcell = if ($projectName) { "**$Project** $projectName" } else { "**$Project**" }
   $src = if ($Resume) { "resume $Resume" } elseif ($Primer) { "primer ``$Primer``" } else { '' }
-  $note = (@($Desc, $Note) | Where-Object { $_ }) -join '; '
+  $note = (@("kind=$kindTag", $Desc, $Note) | Where-Object { $_ }) -join '; '
   $clean = { param($s) ([string]$s) -replace '\|', '/' -replace '[\r\n]+', ' ' }
   $row = '| {0} | {1} | {2} | {3} | auto-registered by butler-launch {4}; {5}; {6} pending online | {7} |' -f $Task, (& $clean $gcell), $Model, (Get-Date -Format 'MM-dd'), (Get-Date -Format 'MM-dd HH:mm'), (& $clean $src), $mbox, (& $clean $note)
   $last = -1; for ($i = 0; $i -lt $regLines.Count; $i++) { if ($regLines[$i] -match '^\|') { $last = $i } }

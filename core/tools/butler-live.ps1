@@ -197,6 +197,16 @@ function NoteStuckOf($sid, $events, $trPath, $now) {
     $script:nsCache[$sid] = @{ sig = $sig; val = $val }; return $val
   } catch { return $null }
 }
+# Which session is the manager: every session in the kit folder without a task id is task=<manager name>, so "the newest one" can be
+#   a test window. The manager's own pipe wins: a line of coordination\manager-peer.txt holding "cc-msg-<hex>" (the manager writes
+#   "pipe=<its sock>" there at /boot) is matched against each session's sock. No such line, or no live session on it -> newest one.
+function ManagerSession($sessions) {
+  $cand = @($sessions | Where-Object { $_.task -eq $MgrName }); if (-not $cand.Count) { return $null }
+  try { $pf = "$PM\coordination\manager-peer.txt"
+    if ([IO.File]::Exists($pf)) { foreach ($ln in (ReadText $pf) -split "\r?\n") { if ($ln -match '(cc-msg-[0-9a-fA-F]+)') { $pipe = $Matches[1]
+      $hit = @($cand | Where-Object { [string]$_.sock -like "*$pipe" -and $_.state -notin 'closed', 'dead' }) | Select-Object -First 1; if ($hit) { return $hit } } } } } catch {}
+  return (@($cand | Sort-Object updated -Descending) | Select-Object -First 1)
+}
 function LoadSessions {
   $now = NowEpoch; $list = @(); $script:pipeSet = $null   # pipe listing is rebuilt once per LoadSessions
   $seen = ReadSeen
@@ -354,7 +364,7 @@ function LoadSessions {
     $seenAt = 0; if ($seen.ContainsKey($sid)) { $seenAt = [long]$seen[$sid] }
     $unread = ($lastNew -gt $seenAt) -and ($lastNew -gt 0)
     $list += [pscustomobject]@{
-      sid = $sid; short = $sid.Substring(0, 8); task = $u.task; name = $u.name; project = $u.project; model = $u.model
+      sid = $sid; short = $sid.Substring(0, 8); task = $u.task; sock = $sock; name = $u.name; project = $u.project; model = $u.model
       ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
@@ -715,7 +725,7 @@ function Build {
       $a | Add-Member -NotePropertyName modelHint -NotePropertyValue $mh -Force
     }
   } catch {}
-  $mgr = $null; foreach ($a in($active | Sort-Object updated -Descending)) { if ($a.task -eq $MgrName) { $mgr = $a; break } }
+  $mgr = ManagerSession $active
   $notesPending = 0; foreach ($a in $active) { $notesPending += $a.notes.Count }
 
   # ---- alerts (only shown when non-empty); $alertRows is the plain model used by the WPF UI ----

@@ -61,7 +61,7 @@ function WakePass($m) {
     $loaded = $false; try { if ([IO.File]::Exists($script:WakeSeenF)) { $arr = [IO.File]::ReadAllText($script:WakeSeenF, $U8) | ConvertFrom-Json; foreach ($x in @($arr)) { foreach ($y in @($x)) { $script:WakeSeen[[string]$y] = 1 } }; $loaded = $true } } catch {}
     if (-not $loaded) { foreach ($n in Wake-List) { $script:WakeSeen[$n] = 1 }; Wake-Save; return }   # first run: baseline only
   }
-  $mgr = @($m.sessions | Where-Object { $_.task -eq $MgrName -and $_.state -notin 'closed', 'dead' } | Sort-Object updated -Descending) | Select-Object -First 1
+  $mgr = ManagerSession @($m.sessions | Where-Object { $_.state -notin 'closed', 'dead' })   # manager pipe from manager-peer.txt first (butler-live.ps1)
   $list0 = Wake-List
   foreach ($n in $list0) { if (-not $script:WakeSeen.ContainsKey($n) -and $script:WakePend -notcontains $n) {
     $script:WakePend += $n; $script:WakeAt[$n] = $now
