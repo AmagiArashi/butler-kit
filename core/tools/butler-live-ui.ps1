@@ -1127,8 +1127,9 @@ function DoAcctSwitch($key, $label, $why = 'manual') {
   # ran on the new login. live-owner.cfg "at" = the moment of the swap, so take that as the switch time.
   if ($code -eq 0) { try { $oa = [regex]::Match([IO.File]::ReadAllText("$LIVE\accounts\live-owner.cfg"), '(?m)^at=(\d+)').Groups[1].Value -as [long]; if ($oa -and $oa -le $script:AcctSwitchedAt -and $oa -gt ($script:AcctSwitchedAt - 120)) { $script:AcctSwitchedAt = $oa } } catch {} }
   if ($code -eq 0) { Flash "已切換到 $label。開著的視窗在下一次送出訊息時改用新帳號;用量數字要等有視窗跑過一次才會更新。" }
-  elseif ($code -eq 5) { Flash "切換到 $label 沒有完成:它存的登入已經失效,已換回原帳號。請用「+ 帳號」重新登入 $label。" $true }
-  elseif ($code -eq 6) { Flash "沒有切換到 ${label}:它存的登入要先用「+ 帳號」重新登入。" $true }
+  elseif ($code -eq 6 -and $why -eq 'manual') { $script:RelogSig = ''; Flash "$label 存的登入已失效,要先重新登入。" $true; AcctReloginPopup $key $label }   # straight into the relogin flow
+  elseif ($code -eq 5) { $script:RelogSig = ''; Flash "切換到 $label 沒有完成:它存的登入已經失效,已自動換回原帳號。底部 $label 格會標「⟳ 需要重登」,點它就能重新登入。" $true }
+  elseif ($code -eq 6) { Flash "沒有切換到 ${label}:它存的登入要先重新登入(點底部 $label 的「⟳ 需要重登」格)。" $true }
   else { Flash "切換到 $label 沒有完成:$out" $true }
 }
 # . Step 1 opens a separate terminal with its own scratch login folder
@@ -1146,8 +1147,13 @@ function AcctAddImport {
   $names = @([regex]::Matches($out, 'imported: (\S+)') | ForEach-Object { $_.Groups[1].Value })
   $prot = @([regex]::Matches($out, 'protected: (\S+)') | ForEach-Object { $_.Groups[1].Value }); $pt = ''; if ($prot.Count) { $pt = " 已設為特殊帳號:$($prot -join '、')。" }
   # butler-account.ps1 now deletes the scratch login folder it dealt with; "kept <dir>: ...still open" = the login terminal is open
+  $wt = ''
+  if ($out -match 'wait \S+: login terminal still open') {   # butler-account.ps1 does not import while the login terminal is open
+    $wt = ' ⚠ 登入視窗還開著的那份沒有匯入:請在登入視窗輸入 /exit(視窗會自己關掉),再按一次「登入完成,匯入」。開著的登入視窗之後會自己更新登入,存檔那份就會失效。'
+    if (-not [regex]::IsMatch($out, 'imported: ')) { Flash "還沒有匯入。$wt" $true; return }
+  }
   $tail = ''; if ($out -match 'kept \S+: its login terminal is still open') { $tail = ' ⚠ 登入用的終端機還開著,暫存登入資料(含登入檔)還留著:請關掉那個視窗,再按一次「登入完成,匯入」,就會立刻刪掉。' } elseif ($out -match 'cleaned ') { $tail = ' 暫存的登入資料夾已刪除。' }
-  if ($names.Count) { Flash "已新增帳號:$($names -join '、')。底部會多出它的用量格,點一下即可切換。$pt$tail" }
+  if ($names.Count) { Flash "已新增帳號:$($names -join '、')。底部會多出它的用量格,點一下即可切換。$pt$tail$wt" }
   elseif ($out -match 'not logged in yet') { Flash '還沒有偵測到完成的登入:請先在登入視窗完成登入並 /exit,再按一次匯入。' $true }
   elseif ($out -match 'already newer') { Flash "沒有新的帳號:登入的是已經存在的帳號(存檔已是最新)。$pt$tail" $true }
   else { Flash "沒有匯入任何帳號:$out" $true }
@@ -1341,6 +1347,100 @@ function DoAcctRemove($key, $label) {
   elseif ($code -eq 3) { Flash "沒有移除 $label:確認框沒有按「是」。" }
   elseif ($code -eq 4) { Flash "沒有移除 $label:它是目前使用中的帳號,請先切到別的帳號。" $true }
   else { Flash "移除 $label 沒有完成:$out" $true }
+}
+# "needs login again": relogin.cfg (key=epoch, written by butler-account.ps1 when a switch found the saved login dead) ->
+# key -> @{ at; why }. The reason comes from the newest matching switch.log line. The account's cell turns orange; a click
+# opens the login, and once that terminal closes the console imports that folder only and switches to the account.
+function AcctRelogin {
+  $rp = "$LIVE\accounts\relogin.cfg"; $lp = "$LIVE\accounts\switch.log"
+  try {
+    $sig = "$(if ([IO.File]::Exists($rp)) { [IO.File]::GetLastWriteTimeUtc($rp).Ticks })|$(if ([IO.File]::Exists($lp)) { [IO.File]::GetLastWriteTimeUtc($lp).Ticks })"
+    if ($script:RelogSig -eq $sig -and $null -ne $script:RelogVal) { return $script:RelogVal }
+    $h = @{}
+    if ([IO.File]::Exists($rp)) { foreach ($l in [IO.File]::ReadAllLines($rp)) { $i = $l.IndexOf('='); if ($i -gt 0) { $h[$l.Substring(0, $i).Trim()] = @{ at = ($l.Substring($i + 1).Trim() -as [long]); why = '' } } } }
+    if ($h.Count -and [IO.File]::Exists($lp)) {
+      $slots = AcctSlots; $lines = [IO.File]::ReadAllLines($lp, $U8)
+      foreach ($k in @($h.Keys)) {
+        $lab = "$($slots[$k])"; if (-not $lab) { $lab = $k }
+        for ($j = $lines.Count - 1; $j -ge 0; $j--) {
+          $ln = $lines[$j]
+          if ($ln -match "^(\S+ \S+) switch (\S+) -> $([regex]::Escape($lab)) FAILED check=auth") { $h[$k].why = "$($Matches[1]) 從 $($Matches[2]) 切過來時檢查失敗:存的登入已經失效(伺服器不接受),已自動退回 $($Matches[2])。"; break }
+        }
+      }
+    }
+    $script:RelogVal = $h; $script:RelogSig = $sig; return $h
+  } catch { if ($null -eq $script:RelogVal) { $script:RelogVal = @{} }; return $script:RelogVal }
+}
+function ReloginCell($label, $tip, $click) {
+  $h = HStack
+  $n = TB $label 12.5 '#ffffff' $true $false; $n.VerticalAlignment = 'Center'; [void]$h.Children.Add($n)
+  $f = TB '⟳ 需要重登' 12.5 '#ffc27a' $true $false; $f.VerticalAlignment = 'Center'; $f.Margin = [Windows.Thickness]::new(6, 0, 0, 0); [void]$h.Children.Add($f)
+  $box = SbSeg $h $tip $click; $box.Background = (Br '#4a3212'); $box.BorderBrush = (Br $C.orange); $box.BorderThickness = [Windows.Thickness]::new(1); $box.Margin = [Windows.Thickness]::new(2, 3, 2, 3)
+  if ($click) { $box.Add_MouseLeave({ param($s, $e) $s.Background = (Br '#4a3212') }) }
+  return $box
+}
+function ReloginTip($k, $lab) {
+  $r = (AcctRelogin)[$k]; $when = ''
+  if ($r -and $r.at) { try { $when = [DateTimeOffset]::FromUnixTimeSeconds([long]$r.at).ToLocalTime().ToString('MM-dd HH:mm') } catch {} }
+  $why = $(if ($r -and $r.why) { $r.why } else { '原因沒有紀錄(名單在 coordination\live\accounts\relogin.cfg)。' })
+  "$lab 需要重新登入$(if ($when) { "(列入時間 $when)" })`n$why`n自動換號會跳過它,直到重新登入。`n點一下 = 開登入視窗重新登入,登入視窗關掉後自動切到 $lab。"
+}
+function AcctReloginPopup($key, $label) {
+  $pp = Popup "重新登入 $label" 540; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB "$label 存在這台電腦的登入已經失效,要重新登入一次才能切過去。" 13.5 $C.fg $true))
+  [void]$root.Children.Add((M (TB ((ReloginTip $key $label) -split "`n" | Select-Object -Skip 1 -First 1) 12.5 $C.warn) 0 6 0 0))
+  [void]$root.Children.Add((M (TB "1. 按「開登入視窗」→ 在新的終端機用 $label 登入 → 看到對話畫面後輸入 /exit(視窗會自己關掉)" 12.5 $C.dim) 0 10 0 0))
+  [void]$root.Children.Add((M (TB "2. 登入視窗關掉後,控制台會自動匯入並切換到 $label(這個小窗可以先關)。登入成別的帳號時只會更新那個帳號,不會切換。" 12.5 $C.dim) 0 6 0 0))
+  [void]$root.Children.Add((M (TB '⚠ 一定要 /exit 關掉登入視窗:開著的登入視窗之後會自己更新登入,存檔那份就會再次失效。' 12 $C.orange) 0 10 0 0))
+  $row = HStack; $row.HorizontalAlignment = 'Right'; $row.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+  $rm = Btn '移除這個帳號…' { $p.Close(); DoAcctRemove $key $label }.GetNewClosure() $false 12; $rm.Child.Foreground = (Br '#ff8a8a'); $rm.Margin = [Windows.Thickness]::new(0, 0, 24, 0); $rm.ToolTip = '不想再用這個帳號:刪掉這台電腦存的登入;按下後會再跳 Windows 確認框'
+  [void]$row.Children.Add($rm)
+  [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure() $false 12))
+  if ($script:RelogWatch -and $script:RelogWatch.key -eq $key) { [void]$row.Children.Add((Btn '登入完成,匯入並切換' { $p.Close(); ReloginFinish $true }.GetNewClosure() $false 12)) }
+  [void]$row.Children.Add((Btn '開登入視窗' { $p.Close(); ReloginStart $key $label }.GetNewClosure() $true 12))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function ReloginStart($key, $label) {
+  $sl = ("$label" -replace '[^A-Za-z0-9_-]', ''); if (-not $sl) { $sl = "$key" }; if ($sl.Length -gt 8) { $sl = $sl.Substring(0, 8) }
+  $name = "re-$sl-$((Get-Date).ToString('MMdd-HHmmss'))"; $out = ''
+  try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Login $name | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+  if ($out -like 'error*') { Flash "登入視窗沒有開成:$out" $true; return }
+  $script:RelogWatch = @{ key = $key; label = $label; dir = $name; at = [DateTimeOffset]::Now.ToUnixTimeSeconds(); pid = 0; chkAt = 0 }
+  try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console relogin ${label}: login window $name opened`r`n") } catch {}
+  Flash "已開登入視窗(標題 Claude login: $name):請用 $label 登入,看到對話畫面後輸入 /exit。視窗關掉後會自動匯入並切到 $label。"
+}
+# Tick: while a relogin is pending, wait for its login terminal to end, then import that folder only and switch to the account
+function ReloginWatchPass {
+  $w = $script:RelogWatch; if (-not $w) { return }
+  $now = [DateTimeOffset]::Now.ToUnixTimeSeconds(); if (($now - $w.chkAt) -lt 4) { return }; $w.chkAt = $now
+  $d = Join-Path $BUTLER.accounts_dir "_login\$($w.dir)"
+  if (-not [IO.Directory]::Exists($d)) { $script:RelogWatch = $null; return }   # imported / removed elsewhere
+  if (($now - $w.at) -gt 3600) { $script:RelogWatch = $null; Flash "重新登入 $($w.label) 等超過 1 小時沒有完成,已停止等待;要再試請點底部的 $($w.label) 格。" $true; return }
+  $alive = $false
+  if ($w.pid) { $pr = Get-Process -Id $w.pid -ErrorAction SilentlyContinue; $alive = [bool]($pr -and -not $pr.HasExited) }
+  elseif (($now - $w.at) -lt 600 -or -not [IO.File]::Exists((Join-Path $d '.credentials.json'))) {
+    # find the login terminal once (its command line names the folder); after that a cheap Get-Process per pass
+    try { $q = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($d, [StringComparison]::OrdinalIgnoreCase) -ge 0 }); if ($q.Count) { $w.pid = [int]$q[0].ProcessId; $alive = $true } } catch { $alive = $true }
+  }
+  if ($alive) { return }
+  if (-not [IO.File]::Exists((Join-Path $d '.credentials.json'))) {
+    if (($now - $w.at) -gt 20) { $script:RelogWatch = $null; Flash "登入視窗已經關了,但沒有完成登入($($w.label) 沒有更新)。要再試請點底部的 $($w.label) 格。" $true }
+    return
+  }
+  ReloginFinish $false
+}
+function ReloginFinish($manual) {
+  $w = $script:RelogWatch; if (-not $w) { return }
+  $out = ''; try { $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-account.ps1" -Import -Dir $w.dir | Out-String).Trim() } catch { $out = "error: $($_.Exception.Message)" }
+  $script:AcctSlotsAt = 0; $script:RelogSig = ''; $script:RenderedSig = ''
+  if ($out -match 'wait \S+: login terminal still open') { if ($manual) { Flash "登入視窗還開著:請先在裡面輸入 /exit(視窗會自己關掉),之後會自動匯入並切換到 $($w.label)。" $true }; return }
+  if ($out -match 'not logged in yet') { if ($manual) { Flash "還沒有偵測到完成的登入:請先在登入視窗用 $($w.label) 登入,再輸入 /exit。" $true }; return }
+  $script:RelogWatch = $null
+  $im = [regex]::Match($out, 'imported: (\S+) \((\w+)\)')
+  if ($im.Success -and $im.Groups[2].Value -eq $w.key) { Flash "$($w.label) 已重新登入,正在切換…"; DoAcctSwitch $w.key $w.label 'relogin'; return }
+  if ($im.Success) { Flash "登入的是 $($im.Groups[1].Value),不是 $($w.label):已更新 $($im.Groups[1].Value) 的存檔,沒有切換。$($w.label) 仍需要重新登入。" $true; return }
+  if ($out -match 'already newer') { Flash "登入資料比 $($w.label) 現有的存檔舊,沒有匯入;$($w.label) 仍需要重新登入。" $true; return }
+  Flash "重新登入 $($w.label) 沒有匯入:$out" $true
 }
 # per-window share of what all windows used in the last hour (from the growth of each
 # window's cost estimate), and how long the active account takes to reach the switch threshold at the recent rate. In memory only.
@@ -1584,7 +1684,7 @@ function QuotaCells($model) {
       foreach ($k in $slots.Keys) { if (-not $known.ContainsKey($k)) { $known[$k] = $slots[$k] } }
       if (-not $known.ContainsKey($act.key)) { $known[$act.key] = $act.label }
       $order = @($act.key) + @($known.Keys | Where-Object { $_ -ne $act.key } | Sort-Object { $known[$_] })
-      $blockedMap = AcctBlocked; $nowB = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+      $blockedMap = AcctBlocked; $nowB = [DateTimeOffset]::Now.ToUnixTimeSeconds(); $relogMap = AcctRelogin
       $hinted = $false
       foreach ($k in $order) {
         $sn = $mine | Where-Object { "$($_.key)" -eq $k } | Select-Object -First 1; $lab = $known[$k]
@@ -1594,7 +1694,7 @@ function QuotaCells($model) {
           $hinted = $true
           # when every other saved account is refused, say so in red instead of the plain "可切換" hint
           $protL = AcctProtected   # a protected account is not "free"
-          $soonest = 0; $free = 0; foreach ($sk in $slots.Keys) { if ($sk -eq $act.key -or $protL -contains $sk -or $protL -contains "$($slots[$sk])") { continue }; $sb = $blockedMap[$sk]; if ($sb) { if (-not $soonest -or $sb -lt $soonest) { $soonest = $sb } } else { $free++ } }
+          $soonest = 0; $free = 0; foreach ($sk in $slots.Keys) { if ($sk -eq $act.key -or $protL -contains $sk -or $protL -contains "$($slots[$sk])") { continue }; if ($relogMap.ContainsKey($sk)) { continue }; $sb = $blockedMap[$sk]; if ($sb) { if (-not $soonest -or $sb -lt $soonest) { $soonest = $sb } } else { $free++ } }
           if (-not $free -and $soonest) {
             $sd = [DateTimeOffset]::FromUnixTimeSeconds([long]$soonest).ToLocalTime(); $st = $(if ($sd.Date -eq [DateTime]::Today) { $sd.ToString('HH:mm') } else { $sd.ToString('MM-dd HH:mm') })
             $cells += (SbSeg (TB "⚠ 沒有帳號可換 · 最早 $st" 12.5 '#ff8a8a' $true $false) "其他帳號都已滿。目前帳號用完時視窗會停下,$st 第一個帳號恢復後控制台會自動換過去並叫視窗接續。")
@@ -1625,6 +1725,7 @@ function QuotaCells($model) {
         # an account the server refused shows that fact; its saved figures can be wrong (an account was saved as 5h 0% when it left at 100%)
         if ($ast.tag) { $nm = "$lab $($ast.tag)" } elseif ($ast.spend) { $nm = "$lab(花費上限)" }
         if ($ast.note) { $extra = "$($ast.note)`n$extra" }
+        if ($relogMap.ContainsKey($k) -and $slots.ContainsKey($k)) { $cells += (ReloginCell $lab (ReloginTip $k $lab) { AcctReloginPopup $k $lab }.GetNewClosure()); continue }   # needs login again
         if ($ast.tag) { $tip = "$extra"; if ($sn -and -not $ast.spend) { $tip += "`n最後紀錄:$((QuotaPart '5h' $ast.w5 $ast.r5 $nowB)[0]) · $((QuotaPart '7d' $ast.w7 $ast.r7 $nowB)[0])" }; $cells += (BlockedCell $lab $ast.until $tip $click) }
         elseif ($sn) { $cells += (QuotaCell $nm $false $ast.w5 $ast.r5 $ast.w7 $ast.r7 $(if ($sn) { $sn.asOf }) $extra $click) } else { $cells += (QuotaCell $nm $false $null $null $null $null $null "還沒有用量紀錄(用過一次才會有)`n$extra" $click) }
       }
@@ -1917,6 +2018,7 @@ function RenderSig($m) {
   foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)" }
   $parts += "tidy|$($script:TidyItems.Count)"; $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
   $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
+  $parts += "relog|" + ((AcctRelogin).Keys -join ',')   # the 需要重登 cells follow relogin.cfg
   $parts += "plug|" + ((@(Invoke-ButlerHook $script:BPUi 'sig' @($m)) | ForEach-Object { "$($_.name)=$($_.value)" }) -join ',') + "|err|$(@($m.pluginErr.Keys) -join ',')|$(@($script:BPErr.Keys) -join ',')"   # plugin state changes must re-render
   return ($parts -join ';')
 }
@@ -1936,7 +2038,7 @@ function AcctAlertWatch {
   if ($t -eq $script:AcctAlertSeen) { return }; $script:AcctAlertSeen = $t
   $s = [IO.File]::ReadAllText($p, $U8); $i = $s.IndexOf('|'); if ($i -ge 0) { $s = $s.Substring($i + 1) }; $s = $s.Trim()
   $zh = $s
-  if ($s -match '^switch to (\S+) failed') { $zh = "切換到 $($Matches[1]) 失敗:它存的登入已經失效,已自動換回原帳號。請用「+ 帳號」重新登入 $($Matches[1])。" }
+  if ($s -match '^switch to (\S+) failed') { $script:RelogSig = ''; $zh = "切換到 $($Matches[1]) 失敗:它存的登入已經失效,已自動換回原帳號。底部 $($Matches[1]) 格會標橘色「⟳ 需要重登」,點它就能重新登入並切過去;自動換號會跳過它。" }
   elseif ($s -match 'protected account (\S+)') { $zh = "共用登入變成特殊帳號 $($Matches[1]),但沒有你的核准紀錄(有人在視窗裡打了 /login?)。請確認;要換回一般帳號就在控制台切換。" }
   Flash $zh $true; Toast '帳號警示' $zh 'red'
 }
@@ -2129,6 +2231,7 @@ function Tick {
       try { AutoGone $m } catch { Flash "autogone: $($_.Exception.Message)" $true }
   try { UsageSnap } catch {}
       try { AcctAlertWatch } catch {}
+      try { ReloginWatchPass } catch { Flash "relogin: $($_.Exception.Message)" $true }
       try { LimitWatch $m } catch { Flash "limitwatch: $($_.Exception.Message)" $true }
       try { AutoAcct $m } catch { Flash "autoacct: $($_.Exception.Message)" $true }
     }
