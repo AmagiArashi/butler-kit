@@ -798,31 +798,47 @@ function PreviewPopup($session, $entry, $item) {
   $bar = Wrap; $bar.Margin = [Windows.Thickness]::new(0, 8, 0, 6); [void]$top.Children.Add($bar)
   $fix = TextInput '要改什麼(一句話)'; $fix.Visibility = 'Collapsed'; $fix.MinHeight = 40; [void]$top.Children.Add($fix)
   $body = New-Object Windows.Controls.Grid; [void]$root.Children.Add($body)
-  $state = @{ idx = $idx; compare = $false }; $pal = $C   # closures made with GetNewClosure cannot see script-scope $C (first run: "不允許空字串")
+  $state = @{ idx = $idx; compare = $false; fit = $true; fitBtn = $null }; $pal = $C   # closures made with GetNewClosure cannot see script-scope $C (first run: "不允許空字串")
+  # images are sized by pixels, not by the DPI written in the file (a sheet saved at 25.4 DPI was drawn 3.8x too big).
+  # One image pixel = one screen pixel at the owner's display scale.
+  $dpiScale = 1.0; try { $dpiScale = [Windows.Media.VisualTreeHelper]::GetDpi($win).DpiScaleX } catch {}; if (-not ($dpiScale -gt 0)) { $dpiScale = 1.0 }
   $show = {
     $cur = $flat[$state.idx]; $e = $cur.e; $it = $cur.it
     $t = $e.caption; if (-not $t) { $t = $it.name }; if ($e.version) { $t = "$($e.version) · $t" }
     $title.Text = $t
     $sub.Text = "$($state.idx + 1) / $($flat.Count) · $(Clock $e.at)$(if ($e.group) { " · 組 $($e.group)" }) · $($it.path)"
     $q.Text = $(if ($e.question) { "❓ $($e.question)" } else { '' }); $q.Visibility = $(if ($e.question) { 'Visible' } else { 'Collapsed' })
+    if ($state.fitBtn) { $state.fitBtn.Child.Text = $(if ($state.fit) { '原始大小(可捲動)' } else { '縮到視窗' }) }
     $body.Children.Clear(); $body.ColumnDefinitions.Clear()
     $panes = @(@{ it = $it; e = $e })
     if ($state.compare -and $e.group) { $prev = $null; foreach ($o in $all) { if ($o.group -eq $e.group -and $o.at -lt $e.at -and $o.items.Count) { $prev = $o; break } }; if ($prev) { $panes = @(@{ it = $prev.items[0]; e = $prev }) + $panes } }
-    for ($c = 0; $c -lt $panes.Count; $c++) {
+    for ($col = 0; $col -lt $panes.Count; $col++) {   # not $c: a local $c would shadow the colour table $C (names are case-insensitive)
       $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = [Windows.GridLength]::new(1, 'Star'); [void]$body.ColumnDefinitions.Add($cd)
-      $pv = VStack; $pv.Margin = [Windows.Thickness]::new($(if ($c) { 6 } else { 0 }), 0, 0, 0)
-      $pe = $panes[$c].e; $pi = $panes[$c].it
-      $lbl = TB "$(if ($pe.version) { $pe.version } else { $pi.name }) · $(Clock $pe.at)" 12 $pal.info $true $false; $lbl.Margin = [Windows.Thickness]::new(0, 0, 0, 4); [void]$pv.Children.Add($lbl)
-      $img = New-Object Windows.Controls.Image; $img.Stretch = 'Uniform'; $img.StretchDirection = 'DownOnly'; $img.HorizontalAlignment = 'Left'; $img.VerticalAlignment = 'Top'
-      try { if ($pi.exists -and [IO.File]::Exists($pi.path)) { $img.Source = LoadBitmap $pi.path 0 } else { [void]$pv.Children.Add((TB '檔案已不存在' 14 $pal.crit)) } } catch { [void]$pv.Children.Add((TB "無法顯示:$($_.Exception.Message)" 12 $pal.crit)) }
-      $sv = New-Object Windows.Controls.ScrollViewer; $sv.HorizontalScrollBarVisibility = 'Auto'; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Content = $img; [void]$pv.Children.Add($sv)
-      [Windows.Controls.Grid]::SetColumn($pv, $c); [void]$body.Children.Add($pv)
+      # DockPanel, not VStack: a vertical StackPanel gives the ScrollViewer unlimited height, so the image never shrank and
+      # anything past the window was cut off (only the top-left corner showed)
+      $pv = New-Object Windows.Controls.DockPanel; $pv.LastChildFill = $true; $pv.Margin = [Windows.Thickness]::new($(if ($col) { 6 } else { 0 }), 0, 0, 0)
+      $pe = $panes[$col].e; $pi = $panes[$col].it
+      $lt = "$(if ($pe.version) { $pe.version } else { $pi.name }) · $(Clock $pe.at)"
+      $img = New-Object Windows.Controls.Image; $img.HorizontalAlignment = 'Left'; $img.VerticalAlignment = 'Top'; $err = $null
+      try { if ($pi.exists -and [IO.File]::Exists($pi.path)) { $img.Source = LoadBitmap $pi.path 0 } else { $err = '檔案已不存在' } } catch { $err = "無法顯示:$($_.Exception.Message)" }
+      if ($img.Source) {
+        $pw = $img.Source.PixelWidth / $dpiScale; $ph = $img.Source.PixelHeight / $dpiScale; $lt += " · $($img.Source.PixelWidth)×$($img.Source.PixelHeight)"
+        # fit: never larger than the image's own pixels (small images are not enlarged), shrunk to the pane; original: pixel size, scrollable
+        if ($state.fit) { $img.Stretch = 'Uniform'; $img.StretchDirection = 'Both'; $img.MaxWidth = $pw; $img.MaxHeight = $ph }
+        else { $img.Stretch = 'Fill'; $img.Width = $pw; $img.Height = $ph }
+      }
+      $lbl = TB $lt 12 $pal.info $true $false; $lbl.Margin = [Windows.Thickness]::new(0, 0, 0, 4); [Windows.Controls.DockPanel]::SetDock($lbl, 'Top'); [void]$pv.Children.Add($lbl)
+      if ($err) { $et = TB $err $(if ($pi.exists) { 12 } else { 14 }) $pal.crit; [Windows.Controls.DockPanel]::SetDock($et, 'Top'); [void]$pv.Children.Add($et) }
+      $sv = New-Object Windows.Controls.ScrollViewer; $sv.Content = $img
+      $sbv = $(if ($state.fit) { 'Disabled' } else { 'Auto' }); $sv.HorizontalScrollBarVisibility = $sbv; $sv.VerticalScrollBarVisibility = $sbv; [void]$pv.Children.Add($sv)
+      [Windows.Controls.Grid]::SetColumn($pv, $col); [void]$body.Children.Add($pv)
     }
   }.GetNewClosure()
   $capOf = { $cur = $flat[$state.idx]; $t = $cur.e.caption; if (-not $t) { $t = $cur.it.name }; if ($cur.e.version) { $t = "$($cur.e.version) $t" }; return $t }.GetNewClosure()
   [void]$bar.Children.Add((Btn '◀ 上一張' { if ($state.idx -gt 0) { $state.idx--; & $show } }.GetNewClosure()))
   [void]$bar.Children.Add((Btn '下一張 ▶' { if ($state.idx -lt $flat.Count - 1) { $state.idx++; & $show } }.GetNewClosure()))
   [void]$bar.Children.Add((Btn '並排比較(同組前一版)' { $state.compare = -not $state.compare; & $show }.GetNewClosure()))
+  $state.fitBtn = Btn '原始大小(可捲動)' { $state.fit = -not $state.fit; & $show }.GetNewClosure(); $state.fitBtn.ToolTip = '切換:整張縮到視窗 / 原始像素大小(可捲動)'; [void]$bar.Children.Add($state.fitBtn)
   [void]$bar.Children.Add((Btn '開檔' { try { Start-Process $flat[$state.idx].it.path } catch { Flash $_.Exception.Message $true } }.GetNewClosure()))
   $ok = Btn '👍 OK' { WriteNote $session "🖼 $(& $capOf):OK"; $p.Close() }.GetNewClosure() $true; $ok.Margin = [Windows.Thickness]::new(18, 0, 0, 0); [void]$bar.Children.Add($ok)
   [void]$bar.Children.Add((Btn '要改…' { if ($fix.Visibility -ne 'Visible') { $fix.Visibility = 'Visible'; $fix.Focus(); return }; $tx = [string]$fix.Text; if (-not $tx.Trim()) { $fix.Focus(); return }; WriteNote $session "🖼 $(& $capOf):要改 — $tx"; $p.Close() }.GetNewClosure()))
