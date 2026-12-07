@@ -939,10 +939,10 @@ function AcctProtected {
   return @()
 }
 function ToggleAcctAuto {
-  $c = AcctAutoCfg; $on = -not $c.enabled
+  $ac = AcctAutoCfg; $on = -not $ac.enabled
   if (-not [IO.Directory]::Exists("$LIVE\accounts")) { [void][IO.Directory]::CreateDirectory("$LIVE\accounts") }
-  [IO.File]::WriteAllText("$LIVE\accounts\auto.cfg", "enabled=$(if ($on) { 1 } else { 0 })`r`nthreshold=$($c.threshold)`r`n$(if ($c.exclude.Count) { "exclude=$($c.exclude -join ',')`r`n" })$(if ($c.last.Count) { "last=$($c.last -join ',')`r`n" })"); $script:RenderedSig = ''
-  Flash $(if ($on) { "自動切換已開:5 小時或 7 天用量到 $($c.threshold)% 就換到還有額度的帳號。" } else { '自動切換已關。' })
+  [IO.File]::WriteAllText("$LIVE\accounts\auto.cfg", "enabled=$(if ($on) { 1 } else { 0 })`r`nthreshold=$($ac.threshold)`r`n$(if ($ac.exclude.Count) { "exclude=$($ac.exclude -join ',')`r`n" })$(if ($ac.last.Count) { "last=$($ac.last -join ',')`r`n" })"); $script:RenderedSig = ''
+  Flash $(if ($on) { "自動切換已開:5 小時或 7 天用量到 $($ac.threshold)% 就換到還有額度的帳號。" } else { '自動切換已關。' })
 }
 # accounts the server refused (usage / spend limit) stay out of the automatic pick until the reset time the refusal gave.
 # coordination\live\accounts\blocked.cfg, one "key=epoch" per line; expired lines are ignored.
@@ -1583,7 +1583,7 @@ function AwayBandUi {
   $mins = [int][math]::Round(($ab.to - $ab.from) / 60)
   $b = Box $C.sur $C.info 6 '12,8'; $b.BorderThickness = [Windows.Thickness]::new(4, 1, 1, 1); $b.Margin = [Windows.Thickness]::new(0, 0, 0, 10)
   $v = VStack
-  $parts = @(); foreach ($x in @(@('done', '做完'), @('wait', '新等你'), @('err', '出錯'), @('gone', '沒心跳'))) { $c = & $cnt $x[0]; if ($c) { $parts += "$($x[1]) $c" } }
+  $parts = @(); foreach ($x in @(@('done', '做完'), @('wait', '新等你'), @('err', '出錯'), @('gone', '沒心跳'))) { $cn = & $cnt $x[0]; if ($cn) { $parts += "$($x[1]) $cn" } }
   [void]$v.Children.Add((TB "你不在的 $mins 分鐘:$($parts -join ' · ')" 14 $C.fg $true $false))
   foreach ($e in ($ev | Select-Object -Last 6)) { [void]$v.Children.Add((M (TB (EvLine $e) 12.5 $(if ($e.kind -eq 'err') { $C.crit } else { $C.dim })) 0 2 0 0)) }
   $row = HStack; $row.Margin = [Windows.Thickness]::new(-6, 6, 0, 0)
