@@ -167,6 +167,36 @@ function TranscriptLimit($tp) {
     $script:tlCache[$tp] = @{ sig = $sig; val = $val }; return $val
   } catch { return $null }
 }
+# Console note stuck in a window's queue. butler-note-watcher logs note_pushed as soon as the pipe write succeeds, but Claude Code
+# only puts the note in its command queue (transcript: queue-operation enqueue); seen sitting there from 40 min to 12 h, mostly
+# after a turn ended by a usage-limit error. Delivered = a later dequeue / remove after the note's enqueue in the transcript
+# (a `prompt` hook event is not enough: Claude Code has been seen to put a prompted note back in the queue).
+# Returns $null, or @{ at = note_pushed epoch; text = first words } when the newest note has sat in the queue >= 90 s while the
+# transcript is silent (a busy window drains its queue when the turn ends; that is not stuck).
+function NoteStuckOf($sid, $events, $trPath, $now) {
+  $push = 0; $ptext = ''
+  foreach ($l in $events) { if ($l -like '*|note_pushed|*' -and $l -notlike '*|note_pushed|raw|*') { $p = $l -split '\|', 4; $push = [long]$p[0]; $ptext = $(if ($p.Count -ge 4) { $p[3] } else { '' }) } }
+  if (-not $push -or ($now - $push) -lt 90 -or -not $trPath) { return $null }
+  try {
+    if (-not [IO.File]::Exists($trPath)) { return $null }
+    $fi = [IO.FileInfo]::new($trPath); $tm = Epoch $fi.LastWriteTime
+    if (($now - $tm) -lt 90) { return $null }
+    if (-not $script:nsCache) { $script:nsCache = @{} }
+    $sig = "$push|$($fi.Length)"; $c = $script:nsCache[$sid]; if ($c -and $c.sig -eq $sig) { return $c.val }
+    # last 512 KB is plenty: the enqueue is written the moment the note arrives and the transcript has been silent since
+    $fs = [IO.FileStream]::new($trPath, 'Open', 'Read', 'ReadWrite,Delete')
+    try { $n = [math]::Min($fs.Length, 524288); [void]$fs.Seek(-$n, 'End'); $buf = New-Object byte[] $n; $r = 0; while ($r -lt $n) { $k = $fs.Read($buf, $r, $n - $r); if ($k -le 0) { break }; $r += $k } } finally { $fs.Dispose() }
+    $lines = [Text.Encoding]::UTF8.GetString($buf, 0, $r) -split "`n"
+    # the watcher wraps every push in one of three labels (butler-note-watcher.cs): user note / console auto message / relayed
+    $enq = -1; for ($i = $lines.Count - 1; $i -ge 0; $i--) { $ln = $lines[$i]; if ($ln -like '*"operation":"enqueue"*' -and ($ln -like '*`[PM 控制台留言*' -or $ln -like '*`[控制台自動訊息*' -or $ln -like '*`[控制台轉送*')) { $enq = $i; break } }
+    $val = $null
+    if ($enq -ge 0) {
+      $taken = $false; for ($i = $enq + 1; $i -lt $lines.Count; $i++) { if ($lines[$i] -like '*"operation":"dequeue"*' -or $lines[$i] -like '*"operation":"remove"*') { $taken = $true; break } }
+      if (-not $taken) { $val = @{ at = $push; text = $ptext } }
+    }
+    $script:nsCache[$sid] = @{ sig = $sig; val = $val }; return $val
+  } catch { return $null }
+}
 function LoadSessions {
   $now = NowEpoch; $list = @(); $script:pipeSet = $null   # pipe listing is rebuilt once per LoadSessions
   $seen = ReadSeen
@@ -329,7 +359,7 @@ function LoadSessions {
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
       limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub); limitArmed = [bool]($lim -and $lim.armed); limitTrAt = $(if ($lim -and $se.transcript) { try { Epoch ([IO.File]::GetLastWriteTime(($se.transcript -replace '\\\\', '\'))) } catch { 0 } } else { 0 })
-      started = $startedAt; events = $events; actSrc = $actSrc  # 'cpu' when the state came from process-tree activity, not a hook
+      started = $startedAt; events = $events; actSrc = $actSrc; pid = $ppid; noteStuck = $(if ($state -notin 'dead', 'closed') { NoteStuckOf $sid $events ($se.transcript -replace '\\\\', '\') $now } else { $null })  # 'cpu' when the state came from process-tree activity, not a hook
       level = $level; waitType = $waitType; waitMin = $waitMin; ageBucket = $ageBucket; unread = $unread; seenAt = $seenAt; lastNew = $lastNew; waitText = $waitText; dueAt = $dueAt; dueText = $dueText; extKind = $extKind   # + ⏳ 等時間 / 🔁 等 MCP
       notes = $(if ([IO.File]::Exists("$LIVE\$sid.note")) { @(ReadLinesShared "$LIVE\$sid.note" | Where-Object { $_ }) } else { @() })   # panel -> window notes, delivered by UserPromptSubmit hook
       why = ($why -join "`n→ ")   # 判斷依據 (card / row tooltip)

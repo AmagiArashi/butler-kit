@@ -351,6 +351,14 @@ function SessionCard($session, $ext = $null) {
   $message = TB $what 13.5 $C.fg; $message.MaxHeight = 42; $message.ClipToBounds = $true; $message.LineHeight = 21; $message.Margin = [Windows.Thickness]::new(0, 0, 0, 3); [void]$body.Children.Add($message)
   $delivery = '下一句帶入'; if ($session.watcher -eq 'live') { $delivery = '📡 即時' }; if ($session.notes.Count) { $delivery += " · 留言 $($session.notes.Count) 待帶入" }
   [void]$body.Children.Add((TB "$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · $delivery · 心跳 $(Clock $session.updated)" 11.5 $C.dim $false $false))
+  # a console note stuck in the window's queue (NoteStuckWatch nudges it once, then asks the user to click into the window)
+  if ($session.noteStuck) {
+    $nsMin = [int](((NowEpoch) - [long]$session.noteStuck.at) / 60)
+    $nsWhat = $(if ([string]$session.noteStuck.text -like '*用量上限*') { '換號後沒接續' } else { '控制台留言沒進窗' })
+    $nt = TB "⚠ $($nsWhat):留言 $nsMin 分前送出,卡在佇列沒執行 → 請到窗內點一下(點這張卡片停靠過去)" 12.5 $C.crit $true; $nt.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
+    $nt.ToolTip = 'Claude Code 已收下留言(對話紀錄有 enqueue)卻沒開始處理。控制台已自動送一次焦點/視窗大小事件(不送按鍵);還卡著就需要你到窗內點一下。'
+    [void]$body.Children.Add($nt)
+  }
   # reminders only: long-lived window (yellow / red) and Opus on an advisory-type window (butler-live.ps1 Build)
   try {
     if ($session.lifeText) { $lt = TB $session.lifeText 11.5 $(if ($session.lifeLevel -ge 2) { $C.crit } else { $C.warn }) $false $false; $lt.ToolTip = '只是提醒:長時間或高費用的窗,每次叫醒都要重讀很長的對話。建議請它寫 HANDOVER,再開新窗接手。門檻在 coordination\live\reminders.cfg'; [void]$body.Children.Add($lt) }
@@ -390,7 +398,7 @@ function SessionCard($session, $ext = $null) {
   return $card
 }
 # layout A pieces ----
-function EdgeOf($session) { if ($session.level -eq 'red' -or $session.ageBucket -eq 'r') { return $C.crit }; if ($session.ageBucket -eq 'o') { return $C.orange }; if ($session.level -eq 'yellow') { return $C.warn }; return $C.line }
+function EdgeOf($session) { if ($session.noteStuck -or $session.level -eq 'red' -or $session.ageBucket -eq 'r') { return $C.crit }; if ($session.ageBucket -eq 'o') { return $C.orange }; if ($session.level -eq 'yellow') { return $C.warn }; return $C.line }
 function StatusLine($session, $ext = $null) {
   $sline = ''; $scol = $C.info
   if ($ext) {
@@ -1057,6 +1065,46 @@ function LimitWatch($m) {
     $sent++
   }
   if ($sent) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note -> $((($stopped | ForEach-Object { $_.task }) -join ',')) (on $label)`r`n") } catch {}; Flash "已通知 $sent 個因上限停下的視窗接續(帳號 $label)。" }
+}
+# A note the watcher pushed that Claude Code keeps in its command queue (butler-live.ps1 NoteStuckOf: >= 90 s, transcript silent).
+# Step 1: butler-nudge.ps1 writes a focus + window-size console event into that window (no keys, the note is not sent again).
+# Step 2: still queued 120 s later -> red flash + toast + red line on the card; the user clicks into the window.
+# Every step goes into <sid>.events (note_stuck / note_nudge / note_released) so a later case shows whether the nudge helped.
+function NsEvent($sid, $text) { try { [IO.File]::AppendAllText("$LIVE\$sid.events", "$(NowEpoch)|$text`n", $U8) } catch {} }
+function NoteStuckWatch($m) {
+  if (-not $script:NsState) { $script:NsState = @{} }
+  $now = NowEpoch; $seen = @{}; $alive = @{}
+  foreach ($s in $m.sessions) {
+    if ($s.state -notin 'dead', 'closed') { $alive[$s.sid] = $true }
+    if (-not $s.noteStuck) { continue }
+    $k = "$($s.sid)|$($s.noteStuck.at)"; $seen[$k] = $true; $st = $script:NsState[$k]
+    $resume = ([string]$s.noteStuck.text -like '*用量上限*')
+    if (-not $st) {
+      $st = @{ sid = $s.sid; task = $s.task; at = [long]$s.noteStuck.at; nudgeAt = 0; proc = $null; logged = $false; alerted = $false }
+      $script:NsState[$k] = $st
+      $tp = 0; try { $tp = [int]$s.pid } catch {}
+      NsEvent $s.sid "note_stuck|queued $($now - $st.at)s|pid=$tp"
+      if ($tp -gt 0) {
+        try { $st.proc = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PM\core\tools\butler-nudge.ps1", '-TargetPid', "$tp" } catch {}
+        $st.nudgeAt = $now
+      } else { $st.nudgeAt = $now - 120; NsEvent $s.sid 'note_nudge|skipped (no pid)' }
+    }
+    if ($st.proc -and -not $st.logged) { try { if ($st.proc.HasExited) { NsEvent $s.sid "note_nudge|exit=$($st.proc.ExitCode)"; $st.logged = $true } } catch { $st.logged = $true } }
+    if (-not $st.alerted -and ($now - $st.nudgeAt) -ge 120) {
+      $st.alerted = $true; NsEvent $s.sid "note_stuck|alert $($now - $st.at)s"
+      $what = $(if ($resume) { '換號後沒接續' } else { '控制台留言沒進窗' })
+      Flash "$($s.task) $($what):留言 $([int](($now - $st.at) / 60)) 分前送出,卡在視窗的佇列裡沒執行。請到該窗內點一下(點它的卡片可停靠過去)。" $true
+      Toast "$($s.task) $what" '留言卡在視窗佇列沒執行,請到窗內點一下' 'red'
+    }
+  }
+  foreach ($k in @($script:NsState.Keys)) {
+    if ($seen[$k]) { continue }
+    $st = $script:NsState[$k]; $script:NsState.Remove($k)
+    if ($st.proc -and -not $st.logged) { try { if ($st.proc.HasExited) { NsEvent $st.sid "note_nudge|exit=$($st.proc.ExitCode)" } } catch {} }
+    if (-not $alive[$st.sid]) { NsEvent $st.sid "note_stuck|window gone $($now - $st.at)s after push"; continue }
+    NsEvent $st.sid "note_released|$($now - $st.at)s after push|nudged $($now - $st.nudgeAt)s ago|alerted=$($st.alerted)"
+    if ($st.alerted) { Flash "$($st.task) 卡住的留言已進窗執行。" }
+  }
 }
 function AcctBetter($a, $b) {   # known-with-room first, then least 5h use, then least 7d use
   if (-not $b) { return $true }
@@ -2015,7 +2063,7 @@ function MouseHeld { try { return ([Windows.Input.Mouse]::LeftButton -eq [Window
 function RenderSig($m) {
   $parts = @([int]((NowEpoch) / 300), $m.wait.Count, $m.perm, $m.inbox, $m.pendOpen, $m.valOpen, $m.reqs, $m.unread.Count, $m.alerts.Count, $m.gone.Count, $m.regDiff, $m.rl5, $m.rl7, $m.rl5Reset, $m.rl7Reset, [int]$m.costSum, $m.schedule.Count, $m.envAt, $script:StageTask, $script:TabPick, "acct|$((ActiveAcct).key)|$((AcctSlots).Count)", $(if ($m.codex) { "$($m.codex.p5)|$($m.codex.p7)|$($m.codex.at)" } else { 'nocodex' }))
   foreach ($ci in $m.close) { $parts += "close|$($ci.task)|$($ci.reviewed)|$($ci.missing -join ',')|$($ci.gaps -join ',')|$($ci.cdAt)|$($ci.cancelled)|$($ci.closing)|$($ci.mcpRecent)|$(if ($ci.manual) { $ci.manual.stage } else { '' })|$($ci.reports.processed.Count)" }
-  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)" }
+  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)|$(if ($s.noteStuck) { $s.noteStuck.at })" }
   $parts += "tidy|$($script:TidyItems.Count)"; $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
   $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
   $parts += "relog|" + ((AcctRelogin).Keys -join ',')   # the 需要重登 cells follow relogin.cfg
@@ -2234,6 +2282,7 @@ function Tick {
       try { ReloginWatchPass } catch { Flash "relogin: $($_.Exception.Message)" $true }
       try { LimitWatch $m } catch { Flash "limitwatch: $($_.Exception.Message)" $true }
       try { AutoAcct $m } catch { Flash "autoacct: $($_.Exception.Message)" $true }
+      try { NoteStuckWatch $m } catch { Flash "notestuck: $($_.Exception.Message)" $true }
     }
     try { if (Get-Command Mascot-Poll -ErrorAction SilentlyContinue) { Mascot-Poll } } catch {}
     try { UpdateTick } catch {}
