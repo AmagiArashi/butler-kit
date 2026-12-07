@@ -4,7 +4,7 @@ description: 管家開機程序(新 session 第一動):更新 manager-peer、報
 ---
 規則本體在 `CLAUDE.md`「開機程序」。照順序做,最後一則彙整回報,不逐步打斷 user。
 
-1. **peer 名**:`ListAgents` 第一行「This session is …」→ 寫進 `coordination/manager-peer.txt`(只一行)。新開的 worker 靠它回報上線,**先做這步**。
+1. **peer 名**:`ListAgents` 第一行「This session is …」→ 寫進 `coordination/manager-peer.txt` 第一行;**第二行寫 `pipe=<本 session 的 cc-msg 管道>`**(`coordination/live/<本 sid>.session` 的 `sock=`;控制台靠它認出哪個是管家窗,同資料夾的測試窗不會被誤認)。新開的 worker 靠第一行回報上線,**先做這步**。
 2. **個人規則**:`personal/RULES.md` 存在就讀一次(開窗前 / 收報時 / 結窗前 / push 前 各段在對應 skill 步驟照做)。
 3. **in-flight**:讀 `ACTIVE_WINDOWS.md` 現行列 + `coordination/live/*.state`(`state=closed` 的略過)→ 列出每窗:T 號、專案、狀態、在等什麼。
    - live 有、登記表沒有(或相反)⇒ 列為「待對帳」,不要自行刪 live 檔。

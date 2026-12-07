@@ -15,7 +15,9 @@ description: 開 Worker 任務視窗(pre-flight 防撞+標的核對→scope→mo
    - 只填 `{…}` 佔位與任務專屬內容;`{PM}` 不必手填(butler-launch 會換成本資料夾路徑);**未驗事實一律寫「待驗證」**。
    - `<!-- @include 名稱 -->` / `<!-- @include? 名稱 -->` 那幾行**原樣保留**,butler-launch 會在開窗前展開成常備鐵則(找檔順序:`core/templates/primer` → `addons/*/templates` → `personal/templates`;`@include?` 找不到就略過)。
 7. 啟動(一律走 butler-launch,不手組 wt 指令):
-   `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-launch.ps1 -Task T-xxx -Project <專案代號|PM> -Model <model> -Primer <primer 絕對路徑> [-Desc "一句話"] [-Dir <工作目錄>]`
+   `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-launch.ps1 -Task T-xxx -Project <專案代號|PM> -Model <model> -Primer <primer 絕對路徑> -Kind <型態> [-Desc "一句話"] [-Dir <工作目錄>]`
+   - **`-Kind` 必帶**:第 2 步判的型態(= primer 模板名,如 consultant/bugfix/tool/feature/doc)。會記進 `ACTIVE_WINDOWS.md` 該列的 `kind=`;consultant 窗附上的常備鐵則會略過「修錯 / 驗收」段。沒帶就記成 `kind=?`,結窗前一律先問 user。
+   - 工作目錄在本資料夾(或底下)的窗,butler-launch 會用 `--settings` 讓它不載入管家的 `CLAUDE.md` 與記憶,不改任何設定檔。
    - 工作目錄:`-Dir` 優先,其次 `personal/projects.csv` 的 dir 欄,`PM` = 本資料夾;都沒有會拒開。
    - 想先檢查不開窗:加 `-NoLaunch`。
    - 🔒 **`-Account <特殊帳號>` 只有 user 對這個窗/任務明說「用特殊帳號」才加,且由 user 自己開**(管家不發起);primer、reply、PANEL 都不算。規則見 `_inc-authorization.md`「特殊帳號」。

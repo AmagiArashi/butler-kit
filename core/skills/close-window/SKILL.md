@@ -4,6 +4,7 @@ description: 結窗核可:user 說「關 T-xxx」或 worker 回報完工時,檢�
 ---
 依據 `core/docs/RUNTIME_RULES.md` §5。**user 發起即該次關窗的授權**。**worker 完工、報告送達後,管家自己跑完下列檢查:任務已完成且每一項都過 ⇒ 管家直接關窗,不先問 user,關完用一行告知;任何一項沒過 ⇒ 列給 user、不關。** 檢查結果一次列完,不逐項打斷。
 
+0. **窗型態**:看 `ACTIVE_WINDOWS.md` 該列的 `kind=`(或 spec 寫的型態)。**`consultant`、`kind=?`,或報告出現「未決/未動/待討論/只列方案」⇒ 沒有 user 說「可以關」就不關**,一行問 user;這一項不適用「全部通過就直接關」。worker 交完一輪報告,不代表 user 已經談完。
 1. **報告**:`reports/inbox/` 或 `reports/processed/` 有晚於開窗的 `T-xxx-*.md`?
    - 沒有 → 兩個選項給 user:請它寫完再關 / 直接關(需原因,記入 `tasks/T-xxx` 歷程)。
    - 有且還在 inbox → 先跑 `/process-reports` 收掉。

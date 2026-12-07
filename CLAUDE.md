@@ -62,7 +62,7 @@
 - **Done/Closed 立即搬 `DONE_ARCHIVE.md`,board 不留。**「交 QA 即 Done」需 user 明說。
 - **Review 列移出 board,只存在 `VALIDATION_QUEUE.md`。**
 - **交付順序**:開發 → 驗收 → 確認完成且正確 → commit → 該窗全部完成後一次請 user 授權 push。條文與例外在 `core/templates/primer/_inc-commit.md`,本檔不摘抄。
-- **request** → `/reply-request`(只處理跨窗/出狀況)。**結窗** → `/close-window`(不可帶著未驗收的改動、已驗未 commit 的改動或未 push 的 commit 關窗;**收到完工報告後管家自己跑結窗檢查:任務已完成且全部檢查都過(無未驗收改動、無已驗未 commit、無未 push、無未結 request / 未讀 reply、報告第一段沒有留給管家或 user 的事)⇒ 管家直接用 `butler-close.ps1` 關窗,不先問 user,關完用一行告知;任何一項沒過 ⇒ 列給 user、不關**;結窗時搬 `DECISION:` 行進歷程、跑 `butler-archive.ps1` 歸檔)。
+- **request** → `/reply-request`(只處理跨窗/出狀況)。**結窗** → `/close-window`(不可帶著未驗收的改動、已驗未 commit 的改動或未 push 的 commit 關窗;**收到完工報告後管家自己跑結窗檢查:任務已完成且全部檢查都過(無未驗收改動、無已驗未 commit、無未 push、無未結 request / 未讀 reply、報告第一段沒有留給管家或 user 的事)⇒ 管家直接用 `butler-close.ps1` 關窗,不先問 user,關完用一行告知;任何一項沒過 ⇒ 列給 user、不關**;🔴 **例外:顧問型(`kind=consultant`)或沒標型態(`kind=?`)的窗,或報告有「未決/未動/待討論」字樣 ⇒ 一律先問 user 可否關**;結窗時搬 `DECISION:` 行進歷程、跑 `butler-archive.ps1` 歸檔)。
   **結窗前檢查:若 `personal\RULES.md` 有「結窗前」規則,照做。**
 
 ## 決策鐵則
