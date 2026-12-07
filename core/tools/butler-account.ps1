@@ -36,7 +36,10 @@
 #   * -Switch / -Sync / -Save take ~\.claude-accounts\_lock so only one of them touches the live login at a time.
 #     -Switch does not go ahead without the lock: exit 8 (a running -Sync could otherwise save the new login into the old slot).
 #   BUTLER_ACCT_PROBE=ok|auth|limit|skip overrides the check (fake-data tests only).
-param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect, [switch]$Sync)
+# -Import leaves a login alone while its terminal is still open ("wait <dir>: login terminal still open"): the open terminal keeps
+#   refreshing the same token, so the copy saved in the slot would stop working later. Login dirs are taken oldest-first so the
+#   newest login of an account ends up in its slot. -Import -Dir <name> looks at that one login dir only (console relogin flow).
+param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect, [switch]$Sync, [string]$Dir)
 $ErrorActionPreference = 'Stop'
 trap { "error: $($_.Exception.Message)"; exit 1 }
 $U8 = New-Object System.Text.UTF8Encoding($false)
@@ -285,15 +288,24 @@ if ($SpecialLogin) {
 if ($Import) {
   $root = Join-Path $VAULT '_login'; $n = 0
   if ([IO.Directory]::Exists($root)) {
-    foreach ($d in [IO.Directory]::GetDirectories($root)) {
+    $dirs = @([IO.Directory]::GetDirectories($root))
+    if ($Dir) { $dirs = @($dirs | Where-Object { (Split-Path $_ -Leaf) -eq $Dir }); if (-not $dirs.Count) { "skip ${Dir}: no such login dir" } }
+    # oldest login first: a later login of the same account then overwrites the slot
+    $dirs = @($dirs | Sort-Object { $cf = Join-Path $_ '.credentials.json'; if ([IO.File]::Exists($cf)) { [IO.File]::GetLastWriteTimeUtc($cf).Ticks } else { 0 } })
+    $srcT = @{}   # key -> write time of the login imported for it in this run (the slot file itself is newer than any of them)
+    foreach ($d in $dirs) {
       $c = Join-Path $d '.credentials.json'; if (-not [IO.File]::Exists($c)) { "skip $(Split-Path $d -Leaf): not logged in yet"; continue }
+      if (Dir-InUse $d) { "wait $(Split-Path $d -Leaf): login terminal still open (type /exit in it first)"; continue }
       $acc = $null; $wantProt = [IO.File]::Exists((Join-Path $d '.butler-protect'))   # chosen at -Login time for this login only
       foreach ($f in @((Join-Path $d '.claude.json')) + @([IO.Directory]::GetFiles($d, '*.json'))) { if ([IO.File]::Exists($f)) { $acc = Get-Obj (Read-Text $f) 'oauthAccount'; if ($acc) { break } } }
       $cred = Get-Obj (Read-Text $c) 'claudeAiOauth'
       if (-not $acc -or -not $cred) { "skip $(Split-Path $d -Leaf): login data incomplete"; continue }
       $id = Ident $acc; $slot = Join-Path $VAULT "$($id.key)\claudeAiOauth.json"
-      if ([IO.File]::Exists($slot) -and [IO.File]::GetLastWriteTimeUtc($slot) -ge [IO.File]::GetLastWriteTimeUtc($c)) { "skip $(Split-Path $d -Leaf): slot $($id.label) is already newer"; if ($wantProt) { Add-Protected $id.label }; Remove-LoginDir $d "slot $($id.label) already had this login"; continue }
+      $cT = [IO.File]::GetLastWriteTimeUtc($c)
+      $older = $(if ($srcT.ContainsKey($id.key)) { $srcT[$id.key] -ge $cT } else { [IO.File]::Exists($slot) -and [IO.File]::GetLastWriteTimeUtc($slot) -ge $cT })
+      if ($older) { "skip $(Split-Path $d -Leaf): slot $($id.label) is already newer"; if ($wantProt) { Add-Protected $id.label }; Remove-LoginDir $d "slot $($id.label) already had this login"; continue }
       $id = Save-Slot $acc $cred; Set-Relogin $id.key $false   # 12-01 fix: a fresh login clears "needs login again"
+      $srcT[$id.key] = $cT
       # delete the scratch login only after the slot reads back as this account (a failed save keeps it)
       $chk = Join-Path $VAULT "$($id.key)\oauthAccount.json"; $back = $null; if ([IO.File]::Exists($chk)) { $back = Ident (Read-Text $chk) }
       "imported: $($id.label) ($($id.key)) from $(Split-Path $d -Leaf)"; Note "import $($id.label)"; $n++
