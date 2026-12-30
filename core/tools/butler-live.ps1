@@ -54,6 +54,14 @@ function Esc($s) { return [System.Net.WebUtility]::HtmlEncode([string]$s) }
 function Clock($epoch) { if (-not $epoch) { return '' }; return [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).LocalDateTime.ToString('HH:mm') }
 function WriteAtomic($path, $text) { [IO.File]::WriteAllText($path, $text, $U8) }
 function Files($dir, $pattern) { if ([IO.Directory]::Exists($dir)) { return @([IO.Directory]::GetFiles($dir, $pattern)) }; return @() }
+# launch record written by butler-launch.ps1 (coordination\live\launch\<task>.json), cached by file time; $null when there is none
+$script:LaunchCache = @{}
+function LaunchInfo($task) {
+  if (-not $task -or $task -notmatch '^T-') { return $null }
+  $f = "$LIVE\launch\$task.json"; if (-not [IO.File]::Exists($f)) { return $null }
+  try { $m = [IO.File]::GetLastWriteTimeUtc($f).Ticks; $c0 = $script:LaunchCache[$task]; if ($c0 -and $c0.m -eq $m) { return $c0.v }
+    $v = (ReadText $f) | ConvertFrom-Json; $script:LaunchCache[$task] = @{ m = $m; v = $v }; return $v } catch { return $null }
+}
 function ProjectColor($g) { if (-not $g) { return '#7c8290' }; if ($g -eq 'PM') { return '#e8903f' }; $h = 0; foreach ($ch in $g.ToCharArray()) { $h = ($h * 31 + [int]$ch) % 1000003 }; return $PALETTE[$h % $PALETTE.Count] }
 function ProcCount($n) { try { return [Diagnostics.Process]::GetProcessesByName($n).Count } catch { return 0 } }
 
@@ -242,17 +250,39 @@ function LoadSessions {
   # Without it the panel fell back to transcript-mtime / CPU guesses and showed as 執行中 while it waited for the user.
   $ccDirs = @($BUTLER.claude_sessions); try { $spRoot = $BUTLER.special_root; if ([IO.Directory]::Exists($spRoot)) { foreach ($d in [IO.Directory]::GetDirectories($spRoot)) { $ccDirs += (Join-Path $d 'sessions') } } } catch {}
   foreach ($sd in $ccDirs) {
-  try { if ([IO.Directory]::Exists($sd)) { foreach ($jf in [IO.Directory]::GetFiles($sd, '*.json')) { try { $j = (ReadText $jf) | ConvertFrom-Json; if ($j.sessionId) { $script:ccStatus[[string]$j.sessionId] = @{ status = [string]$j.status; waitingFor = [string]$j.waitingFor; at = [long]([double]$j.statusUpdatedAt / 1000); pid = $j.pid } } } catch {} } } } catch {}
+  try { if ([IO.Directory]::Exists($sd)) { foreach ($jf in [IO.Directory]::GetFiles($sd, '*.json')) { try { $j = (ReadText $jf) | ConvertFrom-Json; if ($j.sessionId) { $script:ccStatus[[string]$j.sessionId] = @{ status = [string]$j.status; waitingFor = [string]$j.waitingFor; at = [long]([double]$j.statusUpdatedAt / 1000); pid = $j.pid; former = [string](@(@($j.formerNames) | Where-Object { $_ -and [string]$_.name -match '^T-[A-Za-z0-9]+$' } | Sort-Object { [double]$_.until }) | Select-Object -Last 1).name } } } catch {} } } } catch {}
   }
+  # a window resumed with --resume <sid> --name T-xxx may come up as a
+  #   fork that Claude Code renames "Branched session (Branch)"; the statusline then writes task=<that name>, the card lost its T id,
+  #   docking searched for that name (the terminal title still says T-xxx) and the old session looked unsuperseded.
+  #   A session whose name is not a T id inherits one from (1) Claude Code's own record: the newest T-xxx in formerNames,
+  #   (2) the ACTIVE_WINDOWS row whose 📮 address holds this session's pipe (cc-msg-<hex>).
+  $awPipe = @{}; try { if ([IO.File]::Exists("$PM\ACTIVE_WINDOWS.md")) { foreach ($l in [IO.File]::ReadAllLines("$PM\ACTIVE_WINDOWS.md", [Text.Encoding]::UTF8)) { if ($l -match '^\|\s*(T-[A-Za-z0-9]+)\s*\|') { $tk0 = $Matches[1]; foreach ($pm0 in [regex]::Matches($l, 'cc-msg-([0-9a-fA-F]+)')) { $awPipe[$pm0.Groups[1].Value.ToLower()] = $tk0 } } } } } catch {}
+  # resumed and forked more than once, no session record, its 📮 address never written back: (3) the launch record's "resume" session id -> that session's .session (SessionStart source=resume rewrites it with
+  #   the NEW process's pipe) -> every session on that pipe is this task. Only when the .session was written after the launch.
+  $lrPipe = @{}; try { foreach ($lf in Files "$LIVE\launch" 'T-*.json') { $tk1 = [IO.Path]::GetFileNameWithoutExtension($lf); $li1 = LaunchInfo $tk1
+      if (-not $li1 -or -not $li1.resume -or [string]$li1.resume -notmatch '^[0-9a-f-]{36}$') { continue }
+      $sf1 = "$LIVE\$([string]$li1.resume).session"; if (-not [IO.File]::Exists($sf1)) { continue }
+      if (([DateTimeOffset][IO.File]::GetLastWriteTimeUtc($sf1)).ToUnixTimeSeconds() -lt ([long]$li1.at - 60)) { continue }
+      $se1 = ReadKv $sf1; if ([string]$se1.sock -match 'cc-msg-([0-9a-fA-F]+)') { $lrPipe[$Matches[1].ToLower()] = $tk1 } } } catch {}
   foreach ($fp in Files $LIVE '*.usage') {
     $sid = [IO.Path]::GetFileNameWithoutExtension($fp)
     $u = ReadKv $fp; $st = ReadKv "$LIVE\$sid.state"; $se = ReadKv "$LIVE\$sid.session"
+    $inhWhy = ''
+    if ([string]$u.task -notmatch '^T-') {
+      $inh = ''; $c0 = $null; if ($script:ccStatus) { $c0 = $script:ccStatus[$sid] }
+      if ($c0 -and $c0.former) { $inh = $c0.former; $inhWhy = "名稱「$($u.task)」不是 T 號,Claude 紀錄的舊名 $inh → 沿用" }
+      elseif ($se.sock -and ([string]$se.sock -match 'cc-msg-([0-9a-fA-F]+)') -and $awPipe.ContainsKey($Matches[1].ToLower())) { $inh = $awPipe[$Matches[1].ToLower()]; $inhWhy = "名稱「$($u.task)」不是 T 號,ACTIVE_WINDOWS 的 pipe 對到 $inh → 沿用" }
+      elseif ($se.sock -and ([string]$se.sock -match 'cc-msg-([0-9a-fA-F]+)') -and $lrPipe.ContainsKey($Matches[1].ToLower())) { $inh = $lrPipe[$Matches[1].ToLower()]; $inhWhy = "名稱「$($u.task)」不是 T 號,$inh 開窗紀錄接回的對話用同一條 pipe → 沿用" }
+      if ($inh) { $u.task = $inh }
+    }
     $events = @(); if ([IO.File]::Exists("$LIVE\$sid.events")) { $events = @(ReadLinesShared "$LIVE\$sid.events" | Where-Object { $_ }) }
     $upd = $u.updated_at -as [long]; $age = $now - $upd
     $state = $st.state; if (-not $state) { $state = 'unknown' }
     $stateAt = $st.state_at -as [long]; if (-not $stateAt) { $stateAt = $upd }
     $notifT = $st.notif_type
     $why = @("hook $(Clock $stateAt) 寫 $state$(if ($notifT) { "($notifT)" })")   # 判斷依據: one line per re-classification, shown in the card tooltip
+    if ($inhWhy) { $why += $inhWhy }
     # follow-up: a window resumed by a cross-session message never passes UserPromptSubmit, so hooks can leave
     # state=waiting/idle while it works. The transcript grows with every turn: modified well after state_at => busy.
     # when Claude Code's own status file exists for a LIVE process, it is the authority; the two guesses

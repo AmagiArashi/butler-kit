@@ -277,7 +277,16 @@ $wtArgs = @('new-tab','--title',(WtArg $title),'--suppressApplicationTitle')
 if ($TabColor) { $wtArgs += @('--tabColor',$TabColor) }
 $wtArgs += @('--startingDirectory',(WtArg $dir),$cmd)
 if ($NoLaunch -and -not $RegFile) { Write-Output "NoLaunch: title=$title dir=$dir codex=$(if ($env:BUTLER_CODEX_SLOT) { "$env:BUTLER_CODEX_SLOT ($env:CODEX_HOME)" } else { 'default' })";Write-Output ("NoLaunch: would register row: " + (-not $hasRow)); Write-Output $cmd; exit 0 }
-if (-not $NoLaunch) { Start-Process wt.exe -ArgumentList $wtArgs }
+if (-not $NoLaunch) {
+  # launch record coordination\live\launch\<Task>.json: the parameters this window was opened with (names and paths only, no logins).
+  #   Read by butler-live.ps1 (recognise a resumed window) and butler-relaunch.ps1 (reopen with the same parameters).
+  try {
+    $lrDir = Join-Path $pmRoot 'coordination\live\launch'; [void][IO.Directory]::CreateDirectory($lrDir)
+    $lr = [ordered]@{ task = $Task; project = $Project; model = $Model; dir = $dir; desc = $Desc; account = $Account; codexAccount = $(if ($CodexAccount) { $CodexAccount } else { 'default' }); kind = $kindTag; title = $title; resume = $Resume; primer = $Primer; regFile = $RegFile; at = [DateTimeOffset]::Now.ToUnixTimeSeconds() }
+    [IO.File]::WriteAllText((Join-Path $lrDir "$Task.json"), ($lr | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+  } catch {}
+  Start-Process wt.exe -ArgumentList $wtArgs
+}
 $regMsg = 'ACTIVE_WINDOWS row already present'
 if (-not $hasRow) {
   $mbox = [char]::ConvertFromUtf32(0x1F4EE)   # postbox emoji = the marker the manager fills with the pipe address

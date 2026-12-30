@@ -35,15 +35,19 @@ if ([IO.Directory]::Exists($sp)) { foreach ($d in [IO.Directory]::GetDirectories
 $rec = @{}
 foreach ($d in $dirs) {
   if (-not [IO.Directory]::Exists($d)) { continue }
-  foreach ($f in [IO.Directory]::GetFiles($d, '*.json')) { try { $j = [IO.File]::ReadAllText($f) | ConvertFrom-Json; if ("$($j.name)" -eq $Task) { $rec["$($j.pid)"] = $j } } catch {} }
+  foreach ($f in [IO.Directory]::GetFiles($d, '*.json')) { try { $j = [IO.File]::ReadAllText($f) | ConvertFrom-Json; if ("$($j.name)" -eq $Task -or ("$($j.name)" -notmatch '^T-' -and "$((@(@($j.formerNames) | Where-Object { $_ -and "$($_.name)" -match '^T-' } | Sort-Object { [double]$_.until }) | Select-Object -Last 1).name)" -eq $Task)) { $rec["$($j.pid)"] = $j } } catch {} }
 }
+# a resumed window can come up as a fork that Claude Code renames (e.g. "Branched session (Branch)"); its record then
+#   keeps the T id only in formerNames, and its statusline writes the new name as task=. Both are accepted above (record) and below
+#   (hook state of the recorded session id), so the close flow still finds it.
 # hook state files of this task that are not closed (coordination\live\<sid>.usage carries task=, <sid>.state carries state=)
 function ReadKv($p) { $kv = @{}; try { foreach ($l in [IO.File]::ReadAllLines($p)) { $k = $l.IndexOf('='); if ($k -gt 0) { $kv[$l.Substring(0, $k)] = $l.Substring($k + 1) } } } catch {}; $kv }
 $hooks = @()
 if ([IO.Directory]::Exists($LIVEDIR)) {
   foreach ($u in [IO.Directory]::GetFiles($LIVEDIR, '*.usage')) {
-    if ((ReadKv $u)['task'] -ne $Task) { continue }
-    $s = [IO.Path]::GetFileNameWithoutExtension($u); $st = ReadKv (Join-Path $LIVEDIR "$s.state")
+    $s = [IO.Path]::GetFileNameWithoutExtension($u)
+    if ((ReadKv $u)['task'] -ne $Task -and -not (@($rec.Values | Where-Object { "$($_.sessionId)" -eq $s }).Count)) { continue }
+    $st = ReadKv (Join-Path $LIVEDIR "$s.state")
     if ($st['state'] -in 'closed', 'dead') { continue }
     $hooks += [pscustomobject]@{ sid = $s; state = "$($st['state'])"; notif = "$($st['notif_type'])" }
   }
@@ -66,7 +70,30 @@ $hk = $null
 if ($t.rec) { $sid = "$($t.rec.sessionId)"; $hk = @($hooks | Where-Object { $_.sid -eq $sid }) | Select-Object -First 1 }
 else {
   $hs = @($hooks | Where-Object { -not $SessionId -or $_.sid -eq $SessionId })
-  if ($hs.Count -ne 1) { Done 4 "refused: cannot tell the state of $Task ($($hs.Count) live hook states, no session record); close it by typing /exit there" }
+  if ($hs.Count -ne 1) {
+    # resumed and forked more than once: no session record and no T id in any name. Follow the window's messaging pipe. Pipes of this process = the .session of the
+    #   --resume id on its command line (SessionStart source=resume rewrites it with the new process's pipe) + the pipe in the
+    #   ACTIVE_WINDOWS row of this task. Every session on those pipes belongs to this one process; the newest SessionStart
+    #   (.session write time) is the one running now.
+    $pipes = @()
+    $cl = [string](@($procs | Where-Object { [int]$_.ProcessId -eq $tpid } | Select-Object -First 1).CommandLine)
+    if ($cl -match '--resume\s+"?([0-9a-f-]{36})') { $k0 = ReadKv (Join-Path $LIVEDIR "$($Matches[1]).session"); if ("$($k0['sock'])" -match 'cc-msg-([0-9a-fA-F]+)') { $pipes += $Matches[1].ToLower() } }
+    $awf = Join-Path $PM 'ACTIVE_WINDOWS.md'
+    if ([IO.File]::Exists($awf)) { foreach ($l in [IO.File]::ReadAllLines($awf)) { if ($l -match ('^\|\s*' + [regex]::Escape($Task) + '\s*\|')) { foreach ($m0 in [regex]::Matches($l, 'cc-msg-([0-9a-fA-F]+)')) { $pipes += $m0.Groups[1].Value.ToLower() } } } }
+    $chain = @()
+    if ($pipes.Count -and [IO.Directory]::Exists($LIVEDIR)) {
+      foreach ($sf in [IO.Directory]::GetFiles($LIVEDIR, '*.session')) {
+        $k1 = ReadKv $sf; if (-not ("$($k1['sock'])" -match 'cc-msg-([0-9a-fA-F]+)' -and $pipes -contains $Matches[1].ToLower())) { continue }
+        $s1 = [IO.Path]::GetFileNameWithoutExtension($sf); $st1 = ReadKv (Join-Path $LIVEDIR "$s1.state")
+        $chain += [pscustomobject]@{ sid = $s1; state = "$($st1['state'])"; notif = "$($st1['notif_type'])"; at = [IO.File]::GetLastWriteTimeUtc($sf) }
+      }
+    }
+    $cur = @($chain | Sort-Object at | Select-Object -Last 1)
+    if (-not $cur.Count -or $cur[0].state -in 'closed', 'dead' -or ($SessionId -and -not @($chain | Where-Object { $_.sid -eq $SessionId }).Count)) {
+      Done 4 "refused: cannot tell the state of $Task ($($hs.Count) live hook states, no session record, $($chain.Count) sessions on its pipe); close it by typing /exit there"
+    }
+    $hs = @($cur[0]); Log "state via pipe: session $($cur[0].sid) is the newest of $($chain.Count) on the pipe of $Task"
+  }
   $hk = $hs[0]; $sid = $hk.sid
 }
 
