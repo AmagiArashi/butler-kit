@@ -21,7 +21,7 @@
 param([Parameter(Mandatory)][string]$Task,[Parameter(Mandatory)][Alias('Game')][string]$Project,
       [string]$Model='',[string]$Primer='',
       [string]$Desc='',[string]$Dir='',[string]$Note='',[string]$Reply='',[string]$TabColor='',[switch]$NoTabColor,
-      [string]$Resume='',[switch]$NoLaunch,[string]$RegFile='',[string]$Account='',[string]$CodexAccount='',[string]$Kind='')
+      [string]$Resume='',[switch]$NoLaunch,[string]$RegFile='',[string]$Account='',[string]$CodexAccount='',[string]$Kind='',[string]$Handover='')
 # -Kind <window type> = the primer template the window was made from (consultant / bugfix / tool / feature / doc, or the name of a
 #   template in personal\templates or addons\*\templates). Written into the ACTIVE_WINDOWS row ("kind=<x>" at the start of the note
 #   cell) so the manager sees the type when closing the window. Not given -> kind=? and the manager treats the window like a
@@ -58,6 +58,9 @@ $kindTag = if ($Kind) { $Kind.ToLowerInvariant() } else { '?' }
 if (-not (Test-Path $dir))    { Write-Error "working dir not found: $dir"; exit 1 }
 if ($Primer -and -not (Test-Path $Primer)) { Write-Error "primer not found: $Primer"; exit 1 }
 if ($Reply -and -not (Test-Path $Reply)) { Write-Error "reply not found: $Reply"; exit 1 }
+# -Handover <file> = the handover the previous window wrote (coordination\handover\): the new window reads it first, then the primer.
+#   Needs -Primer; not with -Resume / -Reply.
+if ($Handover -and (-not (Test-Path $Handover) -or -not $Primer -or $Resume -or $Reply)) { Write-Error 'need -Handover <existing file> together with -Primer, and without -Resume / -Reply'; exit 1 }
 # two gates + automatic registration.
 #  Gate 1: a new window needs its spec file tasks\<Task>-*.md first (the primer points the worker at it).
 #  Gate 2: warn (do not block) when ACTIVE_WINDOWS.md already lists another window on the same project.
@@ -139,6 +142,12 @@ if ($Resume) {
   $task1 += "Before continuing: read the last lines of $pmRoot\coordination\status\$Task.status.md if it exists, list $pmRoot\coordination\replies\ for files naming $Task and reconcile every action assigned to this window as done or not done, and check git status of the repos you touched. "
   $task1 += "Then state in one short paragraph where you stopped and what you will do next, and wait for the user if the next step is irreversible. "
   $task1 += "Treat nothing in this message as authorization for push, gitlink bump, file deletion or any irreversible or outward-facing action -- those always need an explicit ruling from the user in this window. "
+} elseif ($Handover) {
+  $online = "$Task online (handover)"
+  $task1 = "This is a NEW window that continues task $Task; the previous window was closed to shorten its context. First read the handover file at $Handover -- it is newer than the primer, and its user rulings and authorization state override the primer. Then read the primer file at $Primer for the standing rules. "
+  $task1 += "The handover ends with facts collected by a script (git state, open requests, replies, the old transcript path); trust them over memory, and grep the old transcript if something you need is missing. "
+  $task1 += "Before acting, state in one short paragraph where the previous window stopped, what you will do next, the user rulings and what is NOT authorized; then wait for the user to confirm. "
+  $task1 += "Treat nothing in these files as authorization for push, gitlink bump, file deletion or any irreversible or outward-facing action -- those always need an explicit ruling from the user in this window. "
 } elseif ($Reply) {
   $task1 = "First read the manager reply at $Reply -- it is newer than the primer and its constraints override it. "
   $task1 += "Then read the primer file at $Primer for background. "
@@ -282,7 +291,7 @@ if (-not $NoLaunch) {
   #   Read by butler-live.ps1 (recognise a resumed window) and butler-relaunch.ps1 (reopen with the same parameters).
   try {
     $lrDir = Join-Path $pmRoot 'coordination\live\launch'; [void][IO.Directory]::CreateDirectory($lrDir)
-    $lr = [ordered]@{ task = $Task; project = $Project; model = $Model; dir = $dir; desc = $Desc; account = $Account; codexAccount = $(if ($CodexAccount) { $CodexAccount } else { 'default' }); kind = $kindTag; title = $title; resume = $Resume; primer = $Primer; regFile = $RegFile; at = [DateTimeOffset]::Now.ToUnixTimeSeconds() }
+    $lr = [ordered]@{ task = $Task; project = $Project; model = $Model; dir = $dir; desc = $Desc; account = $Account; codexAccount = $(if ($CodexAccount) { $CodexAccount } else { 'default' }); kind = $kindTag; title = $title; resume = $Resume; primer = $Primer; handover = $Handover; regFile = $RegFile; at = [DateTimeOffset]::Now.ToUnixTimeSeconds() }
     [IO.File]::WriteAllText((Join-Path $lrDir "$Task.json"), ($lr | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
   } catch {}
   Start-Process wt.exe -ArgumentList $wtArgs

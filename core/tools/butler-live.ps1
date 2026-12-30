@@ -724,7 +724,7 @@ function Build {
   # Days open = the 開窗日 column (MM-dd) of ACTIVE_WINDOWS.md. Window type = "- 型態:" in tasks/<T>-*.md, else the
   # "## 型態:" heading of its newest primer in tmp/. Wrapped in try: a reminder bug must never break Build.
   try {
-    $rc = @{ life1_usd = 300; life1_days = 7; life2_usd = 500; life2_days = 14; model_hint = 'on'; model_hint_words = '顧問|分析|盤點|查詢|驗證|測試|read-only' }
+    $rc = @{ life1_usd = 300; life1_days = 7; life2_usd = 500; life2_days = 14; model_hint = 'on'; ctx_handover = 60; model_hint_words = '顧問|分析|盤點|查詢|驗證|測試|read-only' }
     try { if ([IO.File]::Exists("$LIVE\reminders.cfg")) { foreach ($l in [IO.File]::ReadAllLines("$LIVE\reminders.cfg", [Text.Encoding]::UTF8)) { if ($l -match '^\s*(\w+)\s*=\s*(\S+)') { $rc[$Matches[1]] = $Matches[2] } } } } catch {}
     $regDate = @{}
     if ([IO.File]::Exists("$PM\ACTIVE_WINDOWS.md")) { foreach ($l in [IO.File]::ReadAllLines("$PM\ACTIVE_WINDOWS.md", [Text.Encoding]::UTF8)) { if ($l -match '^\|\s*(T-[A-Za-z0-9]+)\s*\|') { $tid = $Matches[1]; $cells = $l -split '\|'
@@ -735,7 +735,10 @@ function Build {
       if ($regDate.ContainsKey([string]$a.task)) { $days = [int][math]::Floor(((Get-Date).Date - $regDate[[string]$a.task]).TotalDays) }
       $costV = [double]$a.cost
       if ($costV -ge [double]$rc.life2_usd -or ($null -ne $days -and $days -ge [int]$rc.life2_days)) { $lv = 2 } elseif ($costV -ge [double]$rc.life1_usd -or ($null -ne $days -and $days -ge [int]$rc.life1_days)) { $lv = 1 }
-      $lifeText = ''; if ($lv) { $parts += "`$$([math]::Round($costV))"; if ($null -ne $days) { $parts += "開窗 $days 天" }; $lifeText = "$(if ($lv -eq 2) { '🔴' } else { '🟡' }) $($parts -join ' · ') · 建議寫交接、換新窗" }
+      # context >= ctx_handover percent (default 60, 0 = off) also asks for 換新窗(交接), at least yellow; nothing is switched automatically
+      $ctxV = 0; try { $ctxV = [int]$a.ctx } catch {}; $ctxHit = ($a.task -match '^T-' -and [int]$rc.ctx_handover -gt 0 -and $ctxV -ge [int]$rc.ctx_handover)
+      if ($ctxHit -and $lv -lt 1) { $lv = 1 }
+      $lifeText = ''; if ($lv) { if ($ctxHit) { $parts += "內文 $ctxV%" }; $parts += "`$$([math]::Round($costV))"; if ($null -ne $days) { $parts += "開窗 $days 天" }; $lifeText = "$(if ($lv -eq 2) { '🔴' } else { '🟡' }) $($parts -join ' · ') · 建議按「換新窗…」交接" }
       $mh = ''
       if ($rc.model_hint -ne 'off' -and [string]$a.model -match 'Opus' -and [string]$a.task -match '^T-') {
         $ty = $script:specType[[string]$a.task]

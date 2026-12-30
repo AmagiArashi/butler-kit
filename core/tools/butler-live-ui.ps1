@@ -238,6 +238,14 @@ function ActionRow($s, $small = $false) {
   $h = HStack; $sz = 12; if ($small) { $sz = 11 }
   # clicking the row/card = dock (the one main path); jumping to the original window is a secondary button, no longer the primary one
   # 留言 button removed (talk in the window itself; phone notes go through Slack)
+  # 換新窗… / 交接中… / 審閱交接… (coordination\handover\<T>.pending): a fresh window from a handover, not the old conversation
+  if ($s.task -match '^T-' -and $s.state -notin 'dead', 'closed') {
+    $hs = HandoverState $s.task
+    if ($hs.pending -and $hs.exists) { $rb = Btn '審閱交接…' { HandoverPopup $s }.GetNewClosure() $true $sz; $rb.ToolTip = '交接已寫好:先看內容,再決定請它補寫或換新窗' }
+    elseif ($hs.pending) { $rb = Btn '交接中…' { HandoverPopup $s }.GetNewClosure() $false $sz; $rb.ToolTip = "已在 $(Clock $hs.requested) 請它寫交接;寫好後這裡會變成「審閱交接…」" }
+    else { $rb = Btn '換新窗…' { HandoverPopup $s }.GetNewClosure() ([int]$s.lifeLevel -ge 1) $sz; $rb.ToolTip = '內文太長時用:請它寫交接 → 你審閱 → 關掉舊窗、用原 primer + 交接檔開新窗(不接回舊對話)' }
+    [void]$h.Children.Add($rb)
+  }
   if ($s.task -match '^T-' -and $s.state -notin 'dead', 'closed') { [void]$h.Children.Add((Btn '關閉…' { ClosePopup $s }.GetNewClosure() $false $sz)) }   # RUNTIME_RULES §5 manual close . not on a dead window (got a second 關窗 PANEL that way) - 沒心跳 has 註銷 instead
   $fb = Btn '原視窗 ↗' { MarkSeen $s.sid; FocusTask $s.task }.GetNewClosure() $false $sz; $fb.ToolTip = '不停靠,直接跳到那個視窗'; [void]$h.Children.Add($fb)
   return $h
@@ -260,6 +268,115 @@ function StartManualClose($s, $mode, $reason) {
   ForceRender
 }
 function CancelManual($task) { try { $f = Join-Path $CLOSEDIR "$task.manual"; if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) }; $f2 = Join-Path $CLOSEDIR "$task.closing"; if ([IO.File]::Exists($f2)) { [IO.File]::Delete($f2) } } catch {}; Flash "已取消 $task 的關閉流程。"; ForceRender }
+# 換新窗(交接): shortens a long conversation. The window writes a handover, the user reviews it, a fresh window takes over. Steps:
+#   1) 換新窗… → 請它寫交接: coordination\handover\<T>.pending (file / sid / requested) + a note asking the window to fill the template
+#   2) the file appears → 審閱交接…: butler-handover.ps1 appends the script-collected facts, the popup shows the whole file,
+#      the user can ask for additions (note) or cancel (pending removed, file kept)
+#   3) 換新窗 → butler-relaunch.ps1 -Handover <file> in the background: butler-close (refuses busy / permission prompt), butler-launch
+#      -Primer <original primer> -Handover <file> (no --resume), new 📮 address into ACTIVE_WINDOWS, pending removed.
+#   Pressing 換新窗 in the popup is this-time consent; nothing here authorizes push / bump / deleting files.
+$HODIR = "$PM\coordination\handover"
+function HandoverState($task) {
+  $r = @{ pending = $false; file = ''; exists = $false; requested = [long]0; sid = '' }
+  try { $pf = Join-Path $HODIR "$task.pending"; if ([IO.File]::Exists($pf)) { $kv = ReadKv $pf; $r.pending = $true; $r.file = [string]$kv.file; $r.requested = [long]($kv.requested -as [long]); $r.sid = [string]$kv.sid; $r.exists = [bool]($r.file -and [IO.File]::Exists($r.file)) } } catch {}
+  return $r
+}
+function HandoverCancel($task) { try { $pf = Join-Path $HODIR "$task.pending"; if ([IO.File]::Exists($pf)) { [IO.File]::Delete($pf) } } catch {}; Flash "已取消 $task 的換新窗流程(交接檔保留)。"; ForceRender }
+function HandoverAsk($s) {
+  $task = [string]$s.task
+  try { if (-not [IO.Directory]::Exists($HODIR)) { [IO.Directory]::CreateDirectory($HODIR) | Out-Null } } catch {}
+  $hf = Join-Path $HODIR ("$task-" + (Get-Date).ToString('yyyyMMdd-HHmm') + '.md')
+  try { [IO.File]::WriteAllText((Join-Path $HODIR "$task.pending"), "file=$hf`nsid=$($s.sid)`nrequested=$(NowEpoch)`n", $U8) } catch { Flash "寫入 $task.pending 失敗:$($_.Exception.Message)" $true; return }
+  CloseNote $s.sid "控制台:user 按了「換新窗(交接)」——本窗內文太長,要換一個新窗接手。請照 $PM\core\templates\handover\handover.md 的格式,把交接寫到 $hf(新建檔;1~9 段都要填,沒有就寫「無」;最後的「自動附加的事實」不用寫,控制台會補)。在跑的子代理先等它們回來,或在第 3 段寫明狀態。寫完回一句「交接已寫好」就停下,不要再做其他工作或改其他檔。user 會先審閱再換窗。(不構成 push、bump、刪檔等授權)"
+  Flash "${task}:已留言請它寫交接;寫好後卡片按鈕會變成「審閱交接…」。"
+  ForceRender
+}
+function HandoverPopup($s) {
+  $task = [string]$s.task; $hs = HandoverState $task
+  if ($hs.pending -and $hs.exists) { HandoverReview $s $hs; return }
+  $pp = Popup "換新窗(交接)$task" 600; $p = $pp.win; $root = $pp.root
+  $row = Wrap; $row.Margin = [Windows.Thickness]::new(0, 12, 0, 0)
+  if ($hs.pending) {
+    [void]$root.Children.Add((TB "已在 $(Clock $hs.requested) 請它寫交接到:`n$($hs.file)`n它寫好後,卡片上的按鈕會變成「審閱交接…」。" 12.5 $C.fg))
+    [void]$row.Children.Add((Btn '關閉' { $p.Close() }.GetNewClosure()))
+    [void]$row.Children.Add((Btn '再提醒一次' { CloseNote $s.sid "控制台:提醒——user 在等本窗的交接檔 $($hs.file)(格式見 $PM\core\templates\handover\handover.md)。寫完回一句「交接已寫好」就停下。(不構成 push、bump、刪檔等授權)"; Flash "${task}:已再提醒一次寫交接。"; $p.Close() }.GetNewClosure()))
+    [void]$row.Children.Add((Btn '取消換窗' { HandoverCancel $task; $p.Close() }.GetNewClosure()))
+  } else {
+    [void]$root.Children.Add((TB '內文太長、要換一個乾淨的窗接手時用。不接回舊對話,新窗從 primer + 交接檔重新開始。' 12.5 $C.fg))
+    [void]$root.Children.Add((M (TB "① 留言請它照模板寫交接(做到哪、下一步、你的裁示原話、授權狀態、踩過的坑…)`n② 你審閱:控制台先補上 git 狀態、未結 request、reply、舊對話紀錄路徑等事實,再顯示全文;不夠可以請它補寫`n③ 按「換新窗」:正常關掉舊窗(在忙或在等權限就不關),用原 primer + 交接檔開新窗;新窗先用一段話對帳,等你確認" 12 $C.dim) 0 8 0 0))
+    if ($s.state -eq 'busy') { [void]$root.Children.Add((M (TB '它正在執行中:留言會等它這一輪結束後才處理。' 12 $C.warn) 0 8 0 0)) }
+    if ($s.lifeText) { [void]$root.Children.Add((M (TB $s.lifeText 12 $C.warn) 0 8 0 0)) }
+    [void]$row.Children.Add((Btn '取消' { $p.Close() }.GetNewClosure()))
+    [void]$row.Children.Add((Btn '請它寫交接' { HandoverAsk $s; $p.Close() }.GetNewClosure() $true))
+  }
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+# Every reason line of butler-relaunch / butler-close in plain Chinese, with what to do; unknown lines are shown as they are.
+function HandoverWhy($dry) {
+  $out = @()
+  foreach ($l in ($dry -split "`r?`n")) {
+    $t = $l.Trim() -replace '^-\s*', ''
+    if (-not $t -or $t -match '^plan:' -or $t -match '^cannot relaunch .* nothing was closed') { continue }
+    $zh = switch -regex ($t) {
+      '^primer:' { '・找不到 primer,也找不到通用 primer 模板(core\templates\handover\primer-generic.md)→ 請管家補一份 primer 再按'; break }
+      '^session id:' { '・讀不到這個窗的對話編號(Claude Code 沒留紀錄,命令列也沒有 --resume)→ 請管家處理'; break }
+      '^working dir:' { '・讀不到工作目錄 → 請管家處理(butler-relaunch -Dir)'; break }
+      '^model:' { '・讀不到 model → 請管家處理(butler-relaunch -Model)'; break }
+      '^project id:' { '・開窗紀錄和登記表都沒有專案代號 → 請管家處理(butler-relaunch -Project)'; break }
+      '^Codex account:' { '・讀不到 Codex 帳號 → 請管家處理(butler-relaunch -CodexAccount)'; break }
+      '^not found:' { '・找不到這個名稱的執行中視窗(可能已關,或名稱不是 T 號)'; break }
+      '^ambiguous:' { '・有不只一個同名視窗,先關掉多的那個'; break }
+      '^close check: .*(busy|permission|prompt)' { "・它正在執行或在等權限,等它停下再按(原文:$($t -replace '^close check:\s*', ''))"; break }
+      '^close check: dry run ok' { $null; break }
+      '^close check: .*cannot tell the state' { '・認不出它現在是閒著還是在忙(接回後名稱沒有 T 號、Claude Code 也沒留紀錄)→ 到窗內輸入 /exit 自己關,或交辦管家'; break }
+      '^close check:' { "・關窗檢查沒過:$($t -replace '^close check:\s*', '')"; break }
+      default { "・$t" }
+    }
+    if ($zh) { $out += $zh }
+  }
+  if (-not $out.Count) { $out = @('・試跑沒有回報原因,請看 tmp\butler-live-close.log 或交辦管家') }
+  return @($out | ForEach-Object { $_.Replace('管家', [string]$MgrName) })
+}
+function HandoverReview($s, $hs) {
+  $task = [string]$s.task; $hf = [string]$hs.file
+  $fo = ''; try { $fo = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-handover.ps1" -Task $task -File $hf -SessionId $hs.sid 2>&1 | Out-String).Trim() } catch { $fo = "error: $($_.Exception.Message)" }
+  $body = ''; try { $body = [IO.File]::ReadAllText($hf, [Text.Encoding]::UTF8) } catch { $body = "(讀不到交接檔:$($_.Exception.Message))" }
+  $dry = ''; try { $dry = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PM\core\tools\butler-relaunch.ps1" -Task $task -Handover $hf -DryRun 2>&1 | Out-String).Trim() } catch { $dry = "error: $($_.Exception.Message)" }
+  $ok = ($dry -match '^plan:' -and $dry -match 'close check: dry run ok')
+  $pp = Popup "審閱交接 $task" 780; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB "交接檔:$hf" 11.5 $C.dim))
+  $tb = New-Object Windows.Controls.TextBox; $tb.Text = $body; $tb.IsReadOnly = $true; $tb.TextWrapping = 'Wrap'; $tb.VerticalScrollBarVisibility = 'Auto'
+  $tb.MinHeight = 220; $tb.MaxHeight = 440   # a fixed max height: inside the popup's StackPanel a TextBox would otherwise grow without limit
+  $tb.Background = (Br '#0b0d12'); $tb.Foreground = (Br $C.fg); $tb.BorderBrush = (Br '#3a4654'); $tb.Padding = [Windows.Thickness]::new(8, 6, 8, 6); $tb.FontSize = 12.5; $tb.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
+  [void]$root.Children.Add($tb)
+  if ($fo -notmatch '^facts written') { [void]$root.Children.Add((M (TB "自動事實沒有補上:$fo" 12 $C.warn) 0 6 0 0)) }
+  $plan = (($dry -split "`r?`n" | Select-Object -First 1) -replace '^plan:\s*', '') -replace '\s*\|\s*', ' · '
+  [void]$root.Children.Add((M (TB "換新窗計畫:$plan" 11.5 $C.dim) 0 8 0 0))
+  if ($ok -and $dry -match 'primer \S+ \(generic') { [void]$root.Children.Add((M (TB '這個窗沒有 primer(例:你自己開的窗):換窗時會自動產生一份通用 primer(只有報告 / status / spec 位置和固定規則),工作內容全靠這份交接檔,請確認交接寫得夠完整。' 12 $C.warn) 0 6 0 0)) }
+  if (-not $ok) { [void]$root.Children.Add((M (TB ("現在還不能換窗,原因:`n" + ((HandoverWhy $dry) -join "`n")) 12 $C.warn) 0 6 0 0)) }
+  [void]$root.Children.Add((M (TB '要它補寫什麼(選填)' 11 $C.dim $true) 0 10 0 4)); $tx = TextInput '例如:第 4 段補上你昨天的裁示原話;第 3 段寫清楚下一步要跑哪支腳本'; [void]$root.Children.Add($tx)
+  $row = Wrap; $row.Margin = [Windows.Thickness]::new(0, 12, 0, 0)
+  [void]$row.Children.Add((Btn '稍後再說' { $p.Close() }.GetNewClosure()))
+  [void]$row.Children.Add((Btn '取消換窗' { HandoverCancel $task; $p.Close() }.GetNewClosure()))
+  [void]$row.Children.Add((Btn '請它補寫' {
+    $ask = ([string]$tx.Text).Trim() -replace '[\r\n]+', ' '; if (-not $ask) { Flash '請先寫要它補什麼。' $true; return }
+    CloseNote $s.sid "控制台:user 審閱交接後要你補寫:$ask。請直接修改 $hf 的 1~9 段(不要動最後的「自動附加的事實」段,控制台會重新產生),改完回一句「交接已補好」就停下。(不構成 push、bump、刪檔等授權)"
+    Flash "${task}:已請它補寫交接;補好後再按「審閱交接…」。"; $p.Close() }.GetNewClosure()))
+  if ($ok) {
+    [void]$row.Children.Add((Btn '換新窗' {
+      $out = "$PM\tmp\butler-relaunch-$task.txt"; try { [IO.File]::WriteAllText($out, '') } catch {}
+      Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PM\core\tools\butler-relaunch.ps1`"", '-Task', $task, '-Handover', "`"$hf`"") -WindowStyle Hidden -RedirectStandardOutput $out
+      Flash "$task 換新窗中(約 20 秒):先正常關掉舊窗,再用 primer + 交接檔開新窗…"
+      $t0 = Get-Date; $tm = New-Object Windows.Threading.DispatcherTimer; $tm.Interval = [TimeSpan]::FromSeconds(3)
+      $tm.Add_Tick({ $txt = ''; try { $txt = [IO.File]::ReadAllText($out).Trim() } catch {}
+        $last = ($txt -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 1)
+        if ($last -match '^(relaunched|not relaunched|closed, but|reopened .* but|cannot relaunch|not found|ambiguous|refused|need |handover file)') { $tm.Stop(); Flash "${task}:$last" ($last -notmatch '^relaunched'); ForceRender }
+        elseif (((Get-Date) - $t0).TotalSeconds -gt 200) { $tm.Stop(); Flash "$task 換新窗沒有在 200 秒內回報結果,請看 tmp\butler-relaunch-$task.txt" $true } }.GetNewClosure())
+      $tm.Start(); $p.Close()
+    }.GetNewClosure() $true))
+  }
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
 function ClosePopup($s) {
   $ci = $null; if ($script:Model -and $script:Model.close) { $ci = $script:Model.close | Where-Object { $_.task -eq $s.task } | Select-Object -First 1 }
   # one-click close: report on file and no gaps => nothing left to ask, start the flow at once (取消 stays on the card)
