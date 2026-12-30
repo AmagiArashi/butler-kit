@@ -41,6 +41,8 @@
 | `addons\slack\butler-slack-listen.ps1` | 收你在 Slack 的回覆,送進對應視窗 |
 | `addons\slack\butler-slack-board.ps1` | 任務看板(每窗一則訊息原地更新) |
 | `addons\slack\butler-slack-approve.ps1` | 在 Slack 放行權限的 hook(預設不裝) |
+| `addons\slack\butler-slack-cards.ps1` | Slack 卡片:總覽、選項題、推送清單(由傳話程式載入) |
+| `addons\slack\templates\_inc-slack.md` | 工作窗的 Slack 授權規則(primer 自動帶入) |
 | `addons\mascot\butler-live-mascot.ps1`、`skins\` | 桌面角色與造型圖 |
 | `addons\codex\templates\_inc-codex.md` | Codex 生圖規則(primer 自動帶入) |
 | `addons\codex\codex-account.ps1` | 多個 Codex 帳號:新增 / 列出(含 email、方案)/ 改名 / 移除登入(帳號資料夾在 `codex_slots_dir`) |

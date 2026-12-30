@@ -46,6 +46,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 | 加帳號 / 自動換帳號 | [新增帳號](docs/how-to/add-account.md)、[帳號自動接力](docs/how-to/auto-switch.md) |
 | 多個 Codex 帳號 / 和 Claude 帳號差在哪 | [多個 Codex 帳號](docs/how-to/addon-codex.md#多個-codex-帳號)、[為什麼不一樣](docs/how-to/addon-codex.md#claude-帳號和-codex-帳號為什麼不一樣) |
 | 桌面角色 / Slack / Codex / Gemini | [mascot](docs/how-to/addon-mascot.md)、[slack](docs/how-to/addon-slack.md)、[codex](docs/how-to/addon-codex.md)、[gemini](docs/how-to/addon-gemini.md) |
+| 在手機上按核准 / 推送清單 | [在手機上按核准](docs/how-to/addon-slack.md#在手機上按核准)、[推送清單](docs/how-to/addon-slack.md#推送清單) |
 | 更新 / 移除 | [更新](docs/how-to/update.md)、[客製化又能一直更新](docs/how-to/customize.md)、[移除](docs/how-to/uninstall.md) |
 | 查參數、設定、指令、檔案 | [setup 參數](docs/reference/setup-options.md)、[設定值](docs/reference/settings.md)、[指令](docs/reference/commands.md)、[檔案](docs/reference/files.md) |
 | 了解原理 | [管家與任務窗:誰做什麼](docs/explanation/manager-and-task-windows.md)、[運作方式](docs/explanation/how-it-works.md) |

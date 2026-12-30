@@ -57,7 +57,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Doctor
 |---|---|---|
 | 手機收不到 | `enabled=off`(試跑)、沒填 `user_id`、或「📱 推手機」沒開 | 看 [addon-slack](how-to/addon-slack.md) 第 4 步 |
 | 收得到但回話沒送進視窗 | `listen=off`,或沒開 Socket Mode / 沒訂 `message.im` | `listen=on`;照 [slack-app-setup](how-to/slack-app-setup.md) 第 2、4 步 |
-| 看板卡片按鈕沒反應 | Interactivity 沒開 | slack-app-setup 第 5 步 |
+| 看板卡片按鈕沒反應 | Interactivity 沒開 | slack-app-setup 第 6 步 |
+| 頂列只有「🔌 Slack:關」 | 總開關是關的 | 按一下打開 |
+| 按「🔌 Slack」打開後還是什麼都沒送 | 其他開關預設是關的,或 `enabled=off` | 按「📱 推手機」「💬 Slack 傳話」;`slack.cfg` 寫 `enabled=on` |
+| Slack 沒出現核准按鈕,推播寫「請回電腦按」 | 沒掛 hook、沒填 `board_channel`、「🔐 Slack 核准」沒開,或那個指令只能在電腦按 | 看推播上寫的原因;照 [在手機上按核准](how-to/addon-slack.md#在手機上按核准) |
+| 按鈕寫「Slack 核准:開(不含指令)」 | 舊版同意過的範圍不含指令 | 按一下關掉,再按一次看完新說明後打開 |
+| 傳圖片後說沒有讀檔權限 | App 沒有 `files:read` | 加上後到「Install App」按「Reinstall」 |
+| 推送單沒有收 | repo 有自訂的 git 設定,或單的格式不對 | 看視窗收到的原因;[哪些 repo 不收](reference/slack-push-list.md#哪些-repo-不收) |
+| 核准推送後,電腦還是跳出詢問 | 指令和單上不同,或超過 2 小時 | 在電腦上看清楚再按,或請視窗重新排單 |
 | 改了權限還是不行 | 改 scope 後沒重新安裝 App | App 設定頁「Install App」→「Reinstall」 |
 
 ## 桌面角色

@@ -2,7 +2,7 @@
 #
 # 流程:視窗要跳權限詢問 → 本 hook 被叫 →(符合資格)寫 coordination\live\approve\<id>.req → listener 發 Slack 訊息附「核准一次 / 拒絕」
 #       → user 在 Slack 按 → listener 寫 <id>.ans → 本 hook 讀到後回 allow / deny。
-# 等待期間電腦上的詢問框照常出現(B1 實測);電腦先按 = 本 hook 被 Claude Code 取消,Slack 按鈕失效。
+# 等待期間電腦上的詢問框照常出現;電腦先按 = 本 hook 被 Claude Code 取消,Slack 按鈕失效。
 # 一律「不表態」(exit 0、無輸出 = 回到電腦詢問)的情況:
 # coordination\live\slack-approve.cfg 沒有 stage=1(只有控制台在 user 同意風險後才寫得進去;Slack 只能關)
 #   - slack.cfg listen / relay 不是 on、listener 沒在跑

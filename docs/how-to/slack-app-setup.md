@@ -18,7 +18,7 @@
    **做到了**:「Socket Mode」顯示已開啟。
 4. 在左邊「OAuth & Permissions」→「Scopes」→「Bot Token Scopes」,加這些(用途見下方表):
    `chat:write`、`im:write`、`im:history`、`channels:history`、`reactions:write`
-   (選用:看板用私人頻道時,再加 `groups:history`。)
+   (選用:看板用私人頻道時,再加 `groups:history`;要從 Slack 傳圖片或檔案給視窗,再加 `files:read`。)
 5. 在左邊「Event Subscriptions」,打開「Enable Events」,在「Subscribe to bot events」加 `message.im`、`message.channels`。
    (選用:看板用私人頻道時,改加 `message.groups`。)
    **做到了**:畫面下方列出這兩個事件。
@@ -27,7 +27,7 @@
 8. 在左邊「Install App」,按「Install to Workspace」→「Allow」。
 9. 複製「Bot User OAuth Token」(`xoxb-` 開頭),存成 `%USERPROFILE%\.butler-slack\bot-token`。
    **做到了**:`%USERPROFILE%\.butler-slack\` 裡有 `app-token`、`bot-token` 兩個檔。
-10. (選用:要任務看板)在 Slack 建一個頻道,在頻道裡打 `/invite @你的App`。
+10. (選用:要任務看板、手機核准、選項題)在 Slack 建一個頻道,在頻道裡打 `/invite @你的App`。
     **做到了**:頻道裡出現「已加入」訊息。
 
 ### Bot 權限用途
@@ -38,6 +38,7 @@
 | `im:history` | 讀你在私訊裡回的話(傳話給視窗) |
 | `channels:history` | 讀看板頻道討論串裡的回覆(公開頻道) |
 | `groups:history` | 同上(私人頻道才需要) |
+| `files:read` | 下載你在 Slack 傳給視窗的圖片和檔案(不傳檔就不用加) |
 | `reactions:write` | 在你的訊息加 👀 📨 ✅ 進度符號 |
 
 ## 出問題了?

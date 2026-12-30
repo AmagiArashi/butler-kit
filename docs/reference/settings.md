@@ -52,7 +52,9 @@
 | `accounts\orgs.cfg` | `butler-account.ps1` | 每個帳號屬於哪個組織(`key=組織編號`),換帳號免確認用。不用手改 |
 | `codex-health.json` | `butler-usage.ps1` | 每個 Codex 帳號最近一次派工的結果,控制台底部顯示用。`show_codex=off` 時不寫 |
 | `accounts\switch.log` | `butler-account.ps1` / 控制台 | 切換、同步、接續通知的紀錄 |
-| `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,見 [addon-slack](../how-to/addon-slack.md) |
+| `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,每行後面有說明。`slack` 是總開關;`slim`、`ask_buttons`、`pushq`、`approve_all` 是「🧩 Slack 選項」的四個開關,預設都是 `off`。做法見 [addon-slack](../how-to/addon-slack.md) |
+| `slack-approve.cfg` | 控制台「🔐 Slack 核准」鈕 | 你同意過哪些範圍。不要手改 |
+| `approve\` | Slack 傳話程式、核准 hook | 等你按的請求、推送清單和核准票。不要手改;視窗也不得寫入 |
 | `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`ctx_handover=60`:內文用到幾 % 建議[換新窗](../how-to/new-window.md),`0` = 不提醒;`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
 | `mgr-wake.cfg` | 你(選填) | `enabled=off` 關掉「有新報告 / request 就叫醒管家」(預設開)。管家自己的背景監看已經提醒過的檔不會再叫;`interval_min=<分鐘>`(預設 10,1~120):新檔先收集,每 N 分鐘最多叫醒一次、合成一則,省下管家重讀上下文的額度 |
 | `manager-notified.txt` | 管家的背景監看 | 已提醒過的報告 / request 檔名,每個只提醒一次 |
