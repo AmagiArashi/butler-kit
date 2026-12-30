@@ -188,6 +188,8 @@ if ($projectName) { $task1 += "The project id $Project is titled '$projectName';
 foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE_CODE_*' } | ForEach-Object Name) + @('CLAUDECODE','CLAUDE_PID','NO_COLOR','GIT_TERMINAL_PROMPT','CLAUDE_CONFIG_DIR')) {
   Remove-Item ('Env:' + $v) -ErrorAction SilentlyContinue
 }
+# a console started by the manager script inherits the manager's Unity placeholder; a worker must be able to reach its editor
+if ($env:UNITY_PROJECT_PATH -like '*\butler-no-unity-project') { Remove-Item Env:UNITY_PROJECT_PATH }
 # -Account: prepare the protected account's own config dir (see header of param block) ----
 function Find-JsonObj($text, $name) {
   $m = [regex]::Match($text, '"' + [regex]::Escape($name) + '"\s*:\s*\{'); if (-not $m.Success) { return $null }

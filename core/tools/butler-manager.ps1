@@ -25,6 +25,10 @@ $title = Butler-Title $MgrName   # manager window name (personal\butler.cfg mana
 foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE_CODE_*' } | ForEach-Object Name) + @('CLAUDECODE','CLAUDE_PID','NO_COLOR','GIT_TERMINAL_PROMPT')) {
   Remove-Item ('Env:' + $v) -ErrorAction SilentlyContinue
 }
+# The manager never works in a Unity editor, but an unpinned Unity MCP relay connects to the first editor it finds and takes one of its
+#   few connections. Point the relay at a placeholder path with no editor; butler-launch.ps1 drops the placeholder for worker windows.
+$env:UNITY_PROJECT_PATH = Join-Path $dir 'tmp\butler-no-unity-project'
+Remove-Item Env:UNITY_INSTANCE_ID -ErrorAction SilentlyContinue
 Set-ButlerClaudeEnv   # the manager uses the configured Claude config folder too
 # "/boot " + U+7BA1 U+5BB6 U+958B U+6A5F U+7A0B U+5E8F (ASCII-safe source); keep in step with $Name in butler-manager-restart.ps1
 $fixed = '/boot ' + (-join (@(0x7BA1, 0x5BB6, 0x958B, 0x6A5F, 0x7A0B, 0x5E8F) | ForEach-Object { [char]$_ }))
