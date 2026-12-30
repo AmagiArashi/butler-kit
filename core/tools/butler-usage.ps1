@@ -12,6 +12,7 @@
 param([switch]$Json)
 $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent; $LIVE = "$PM\coordination\live"
 . "$PSScriptRoot\butler-config.ps1"   # config folder, account slots
+. "$PSScriptRoot\butler-codex-health.ps1"
 $U8 = New-Object System.Text.UTF8Encoding($false)
 function NowEpoch { [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 function Row($provider, $account, $w5, $r5, $w7, $r7, $plan, $asOf, $note) {
@@ -183,6 +184,9 @@ foreach ($s in (Load-Snaps)) {
   $lab = $s.label; if ($Labels.ContainsKey("$($s.provider)-$($s.key)")) { $lab = $Labels["$($s.provider)-$($s.key)"] }
   $rows += (Row $s.provider "  $lab" $s.w5 ([long]$s.r5) $s.w7 ([long]$s.r7) ([string]$s.plan) ([long]$s.asOf) 'not logged in now (last saved)')
 }
+# last outcome of work handed to Codex, per login folder -> coordination\live\codex-health.json (shown in the console status bar;
+# not in accounts\, where every .json is read as a usage snapshot)
+if ([string]$BUTLER.show_codex -ne 'off') { try { $hl = @(); foreach ($h in (Get-CodexHomes)) { $x = Get-CodexHealth $h.dir; $x | Add-Member -NotePropertyName name -NotePropertyValue $h.name; $hl += $x }; [IO.File]::WriteAllText("$LIVE\codex-health.json", (ConvertTo-Json -InputObject @($hl) -Depth 3), $U8) } catch {} }
 $rows = @($rows | Sort-Object provider, @{ e = { $_.account -notmatch '^\*' } })
 if ($Json) { $rows | ConvertTo-Json -Depth 3; exit 0 }
 

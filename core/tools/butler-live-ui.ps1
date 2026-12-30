@@ -1969,6 +1969,34 @@ function BlockedCell($label, $until, $tip, $click = $null, $current = $false) {
   if ($click) { $box.Add_MouseLeave({ param($s, $e) $s.Background = (Br '#5a1c22') }) }   # SbSeg's hover reset would leave it transparent
   return $box
 }
+# Is Codex usable for handed-out work, and why not. Data: coordination\live\codex-health.json (butler-usage.ps1, every 5 min).
+function CodexHealthInfo {
+  $out = @{ bad = $false; short = ''; color = $C.dim; tip = '還沒有派工紀錄' }
+  $list = @(); try { $hp = "$LIVE\codex-health.json"; if ([IO.File]::Exists($hp)) { $hj = [IO.File]::ReadAllText($hp, $U8) | ConvertFrom-Json; $list = @($hj | ForEach-Object { $_ }) } } catch {}
+  $tips = @(); $shorts = @()
+  foreach ($h in $list) {
+    if (-not $h.kind) { continue }
+    $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$h.at).ToLocalTime().ToString('MM-dd HH:mm'); $who = $(if ($list.Count -gt 1) { "$($h.name):" } else { '' })
+    if ($h.kind -eq 'ok') { $tips += "${who}✓ 最近一次派工成功($at,$($h.model),CLI $($h.ver))"; continue }
+    $older = $false; try { $older = ([version]("$($h.cliVer)" -replace '-.*$')) -lt ([version]("$($h.appVer)" -replace '-.*$')) } catch {}
+    $why = switch ("$($h.kind)") { 'model' { "模型 $($h.model) 被拒" } 'limit' { '額度或花費上限' } 'login' { '登入失效' } default { '派工失敗' } }
+    $changed = ($h.cliVer -and $h.cliVer -ne $h.ver) -or ($h.cfgModel -and $h.model -and $h.cfgModel -ne $h.model)
+    $aged = ($h.kind -eq 'limit' -and ([DateTimeOffset]::Now.ToUnixTimeSeconds() - [long]$h.at) -gt 18000)
+    $t = "${who}✕ 最近一次派工失敗($at,CLI $($h.ver)):$why"
+    if ($changed) { $t += "`n  之後 CLI 或模型設定改過(現在 CLI $($h.cliVer)、模型 $($h.cfgModel)),還沒重試" }
+    elseif ($aged) { $t += "`n  已過 5 小時,可能已恢復,還沒重試" }
+    else {
+      $out.bad = $true; $shorts += "${who}$why"
+      if ($h.kind -eq 'model') { $t += $(if ($older) { "`n  CLI $($h.cliVer) 比桌面版 $($h.appVer) 舊,可能是版本太舊:先升級 CLI(npm install -g @openai/codex@latest)" } else { "`n  帳號可能不能用這個模型:請改 ~\.codex\config.toml 的 model" }) }
+      elseif ($h.kind -eq 'login') { $t += "`n  請重新登入 Codex" }
+      elseif ($h.kind -eq 'other' -and $h.msg) { $t += "`n  $($h.msg)" }
+    }
+    $tips += $t
+  }
+  if ($tips.Count) { $out.tip = $tips -join "`n" }
+  if ($out.bad) { $out.short = '✕ ' + ($shorts -join '、'); $out.color = $C.crit }
+  return $out
+}
 function QuotaCell($name, $current, $p5, $r5, $p7, $r7, $asOf, $extra = '', $click = $null) {
   $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
   $a = QuotaPart '5h' $p5 $r5 $now; $b7 = QuotaPart '7d' $p7 $r7 $now
@@ -2003,7 +2031,8 @@ function QuotaCells($model) {
       # every Codex login folder gets a cell, also one that has not been used yet (no snapshot); then the add button
       $have = @{}; foreach ($sn in $mine) { $have["$($sn.key)"] = 1 }
       foreach ($h in @(Get-CodexHomes)) { if (-not $have.ContainsKey($h.name)) { $mine += [pscustomobject]@{ provider = 'codex'; key = $h.name; label = $h.name; w5 = $null; r5 = 0; w7 = $null; r7 = 0; asOf = 0; blank = $true } } }
-      $cells += (SbSeg (TB '⚙ Codex 帳號' 12 $C.dim $false $false) '新增、改名、移除 Codex 帳號,也看得到每個帳號的 email 與方案。' { CodexManagePopup })
+      $ch = CodexHealthInfo
+      $cells += (SbSeg (TB $(if ($ch.bad) { "⚙ Codex $($ch.short)" } else { '⚙ Codex 帳號' }) 12 $ch.color $false $false) "$($ch.tip)`n新增、改名、移除 Codex 帳號,也看得到每個帳號的 email 與方案。" { CodexManagePopup })
     }
     $liveKey = ''; if ($prov -eq 'codex' -and $model.codex) { $liveKey = $(if ($model.codex.acct) { [string]$model.codex.acct } else { 'default' }); $mine = @(@($mine | Where-Object { "$($_.key)" -eq $liveKey }) + @($mine | Where-Object { "$($_.key)" -ne $liveKey })) }
     $title = $(if ($prov -eq 'claude') { 'Claude' } else { 'Codex' })
