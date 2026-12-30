@@ -2351,9 +2351,9 @@ function RenderSig($m) {
 # every 5 min run butler-usage.ps1 hidden so each account's last figures get saved even if nobody asks.
 function UsageSnap {
   $n = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($script:UsageSnapAt -and ($n - $script:UsageSnapAt) -lt 300) { return }; $script:UsageSnapAt = $n
-  # 12-01 fix: butler-account -Sync first (keeps the owner's slot as fresh as the live login, undoes a window's .claude.json revert), then the usage snapshot
+  # butler-account -Sync first (keeps the owner's slot as fresh as the live login, undoes a window's .claude.json revert), then the usage snapshot
   $tq = "$PM\core\tools" -replace "'", "''"
-  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$tq\butler-account.ps1' -Sync | Out-Null; & '$tq\butler-usage.ps1' -Json | Out-Null"
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$tq\butler-account.ps1' -Sync | Out-Null; & '$tq\butler-usage.ps1' -Json | Out-Null; & '$tq\butler-session-env-clean.ps1' | Out-Null"
 }
 # 12-01 fix: butler-account.ps1 writes accounts\account-alert.txt ("epoch|text") when the user must know at once (a switch failed the
 # login check and was undone; the shared login became a protected account without approval). Shown in red once per new alert.
