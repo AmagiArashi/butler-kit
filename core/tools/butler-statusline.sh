@@ -65,8 +65,10 @@ else TASK=${SID:0:8}; fi
 # heartbeat file
 [[ -d $LIVE ]] || mkdir -p "$LIVE"
 NOW=$EPOCHSECONDS
-printf 'name=%s\ntask=%s\nproject=%s\nmodel=%s\nctx_pct=%s\ncost_usd=%s\nrl_5h=%s\nrl_7d=%s\nrl_5h_reset=%s\nrl_7d_reset=%s\ncwd=%s\nupdated_at=%s\n' \
-  "$NAME" "$TASK" "$PROJECT" "$MODEL" "$CTX" "$COST" "$RL5" "$RL7" "$RL5R" "$RL7R" "$CWD" "$NOW" > "$LIVE/$SID.usage"
+# cfg = this window's config dir (CLAUDE_CONFIG_DIR; empty = default folder). The rl_* figures belong to the login of THAT dir, so
+#   butler-usage / butler-live tell a protected single-window login (<special_root>/<name>) by it, not by task name.
+printf 'name=%s\ntask=%s\nproject=%s\nmodel=%s\nctx_pct=%s\ncost_usd=%s\nrl_5h=%s\nrl_7d=%s\nrl_5h_reset=%s\nrl_7d_reset=%s\ncwd=%s\nupdated_at=%s\ncfg=%s\n' \
+  "$NAME" "$TASK" "$PROJECT" "$MODEL" "$CTX" "$COST" "$RL5" "$RL7" "$RL5R" "$RL7R" "$CWD" "$NOW" "$CLAUDE_CONFIG_DIR" > "$LIVE/$SID.usage"
 
 # state written by butler-hook.sh
 STATE='?'

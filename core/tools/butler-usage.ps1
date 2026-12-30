@@ -37,7 +37,12 @@ function Get-ClaudeUsage {
   foreach ($f in [IO.Directory]::GetFiles($LIVE, '*.usage')) {
     $kv = @{}; foreach ($l in [IO.File]::ReadAllLines($f, $U8)) { $i = $l.IndexOf('='); if ($i -gt 0) { $kv[$l.Substring(0, $i)] = $l.Substring($i + 1) } }
     if (-not $kv.rl_5h -and -not $kv.rl_7d) { continue }
-    $spl = $SpWin["$($kv.task)"]; if ($spl) { if (-not $SpFiles[$spl]) { $SpFiles[$spl] = New-Object System.Collections.ArrayList }; [void]$SpFiles[$spl].Add($kv); continue }
+    # tell a protected single-window login by the window's own config dir (cfg=, written by butler-statusline.sh), not by task:
+    #   a resumed window can come back as a branched session named without its T id (task=<manager>), while the old session's file of
+    #   the same task still holds a reading taken on the shared login (it would be saved under the wrong account).
+    #   No cfg= : written before v0.4.1; for a task listed in special-windows.cfg it is unclear whose figure it is -> skipped.
+    if (-not $kv.ContainsKey('cfg') -and $SpWin["$($kv.task)"]) { continue }
+    $spl = Butler-SpecialOf "$($kv.cfg)"; if ($spl) { if (-not $SpFiles[$spl]) { $SpFiles[$spl] = New-Object System.Collections.ArrayList }; [void]$SpFiles[$spl].Add($kv); continue }
     $r7f = $kv.rl_7d_reset -as [long]; $r5f = $kv.rl_5h_reset -as [long]; $isF = $false
     if ($r7f -and $r5f) { foreach ($fr in $foreign) { if ([math]::Abs($fr[0] - $r5f) -le 120 -and [math]::Abs($fr[1] - $r7f) -le 120) { $isF = $true; break } } }
     if ($isF) { continue }
@@ -122,7 +127,7 @@ $Providers = @('Get-ClaudeUsage'); if ([string]$BUTLER.show_codex -eq 'on') { $P
 $rows = @(); foreach ($p in $Providers) { try { $rows += @(& $p) } catch { $rows += (Row ($p -replace '^Get-|Usage$', '').ToLower() '?' $null 0 $null 0 '' 0 "error: $($_.Exception.Message)") } }
 
 # attribute the live rows to an account, save them, then add the other saved accounts
-$curKeys = @{}
+$curKeys = @{}; $SavedRow = @{}
 foreach ($r in $rows) {
   $key = ''; $label = ''
   if ($r.provider -eq 'claude') {
@@ -141,7 +146,7 @@ foreach ($r in $rows) {
   if (-not $key) { continue }
   if ($Labels.ContainsKey("$($r.provider)-$key")) { $label = $Labels["$($r.provider)-$key"] }
   $r.account = "* $label"; $curKeys["$($r.provider)-$key"] = 1
-  if ($fresh) { Save-Snap $r $key $label }
+  if ($fresh) { Save-Snap $r $key $label; $SavedRow["$($r.provider)-$key"] = $r }
 }
 # protected accounts used by single windows -> their own snapshot (key from that account's own config dir)
 foreach ($spl in @($SpFiles.Keys)) {
@@ -157,7 +162,17 @@ foreach ($spl in @($SpFiles.Keys)) {
       if ($b7 -and [math]::Abs($b7 - ($o.rl_7d_reset -as [long])) -le 120 -and ($o.rl_7d -as [double]) -gt $w7) { $w7 = $o.rl_7d -as [double] }
     }
     $sr = Row 'claude' "* $spl (special)" $w5 $b5 $w7 $b7 '' ($bk.updated_at -as [long]) 'single-window special login'
-    Save-Snap $sr $spKey $spl; $curKeys["claude-$spKey"] = 1; $rows += $sr
+    # the shared login can be the same account and was saved above: merge instead of overwriting.
+    #   Idle windows re-stamp their last reading every 30 s, so asOf says little; within one reset window usage only grows -> take the larger.
+    $hasFig = ("$($bk.rl_5h)" -ne '' -or "$($bk.rl_7d)" -ne '')
+    $prev = $SavedRow["claude-$spKey"]
+    if ($hasFig -and $prev) {
+      $m = Row 'claude' $sr.account $prev.w5 $prev.r5 $prev.w7 $prev.r7 '' ([math]::Max([long]$prev.asOf, [long]$sr.asOf)) ''
+      if ($null -ne $sr.w5 -and "$($bk.rl_5h)" -ne '' -and ($null -eq $m.w5 -or -not $m.r5 -or ([math]::Abs([long]$m.r5 - [long]$sr.r5) -le 120 -and $sr.w5 -gt $m.w5) -or [long]$sr.r5 -gt [long]$m.r5 + 120)) { $m.w5 = $sr.w5; $m.r5 = $sr.r5 }
+      if ($null -ne $sr.w7 -and "$($bk.rl_7d)" -ne '' -and ($null -eq $m.w7 -or -not $m.r7 -or ([math]::Abs([long]$m.r7 - [long]$sr.r7) -le 120 -and $sr.w7 -gt $m.w7) -or [long]$sr.r7 -gt [long]$m.r7 + 120)) { $m.w7 = $sr.w7; $m.r7 = $sr.r7 }
+      Save-Snap $m $spKey $spl
+    } elseif ($hasFig) { Save-Snap $sr $spKey $spl }
+    $curKeys["claude-$spKey"] = 1; $rows += $sr
   } catch {}
 }
 foreach ($s in (Load-Snaps)) {

@@ -395,7 +395,7 @@ function LoadSessions {
     $unread = ($lastNew -gt $seenAt) -and ($lastNew -gt 0)
     $list += [pscustomobject]@{
       sid = $sid; short = $sid.Substring(0, 8); task = $u.task; sock = $sock; name = $u.name; project = $u.project; model = $u.model
-      ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
+      ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; cfg = $(if ($u.ContainsKey('cfg')) { [string]$u.cfg } else { $null }); rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
       limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub); limitArmed = [bool]($lim -and $lim.armed); limitTrAt = $(if ($lim -and $se.transcript) { try { Epoch ([IO.File]::GetLastWriteTime(($se.transcript -replace '\\\\', '\'))) } catch { 0 } } else { 0 })
@@ -642,8 +642,13 @@ function Build {
   # shared-login figures and collect them per account instead (spUsage) so the console shows each account's real state.
   $spWin = @{}; try { $swp = "$LIVE\accounts\special-windows.cfg"; if ([IO.File]::Exists($swp)) { foreach ($l in [IO.File]::ReadAllLines($swp, $U8)) { $i = $l.IndexOf('='); if ($i -gt 0) { $spWin[$l.Substring(0, $i).Trim()] = $l.Substring($i + 1).Trim() } } } } catch {}
   $spUsage = @{}
-  foreach ($s in ($active | Sort-Object updated -Descending)) {
-    $sa = $spWin["$($s.task)"]
+  # windows whose reading carries a live 5h figure first: idle windows re-stamp the reading of their last request every 30 s, so after
+  #   a switch one last used on the previous account (7d figure only, which the foreign check cannot catch) could come first.
+  $nowS = NowEpoch
+  foreach ($s in ($active | Sort-Object @{ e = { [bool]("$($_.rl5)" -ne '' -and $_.rl5At -and [long]$_.rl5At -gt $nowS) }; Descending = $true }, @{ e = { $_.updated }; Descending = $true })) {
+    # the window's own config dir (cfg=, butler-statusline.sh) decides; task name only for files written before cfg= existed
+    #   (a resumed special window can come back as a branched session whose task is not its T id)
+    $sa = $(if ($null -ne $s.cfg) { Butler-SpecialOf $s.cfg } else { $spWin["$($s.task)"] })
     if ($sa) {
       if ($s.rl5 -or $s.rl7) { $cu = $spUsage[$sa]; if (-not $cu -or ([double]$s.rl5 -gt [double]$cu.rl5)) { $spUsage[$sa] = @{ rl5 = $s.rl5; rl7 = $s.rl7; rl5At = $s.rl5At; rl7At = $s.rl7At; rl5Reset = $s.rl5Reset; rl7Reset = $s.rl7Reset; task = $s.task; updated = $s.updated } } }
       continue

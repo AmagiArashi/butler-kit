@@ -89,6 +89,14 @@ function Butler-CodexOn {
   if ($BUTLER.codex_entry -and (Test-CodexLogin $BUTLER.codex_slots_dir)) { $BUTLER.show_codex = 'on'; return $true }
   return $false
 }
+# Name of the protected account a window runs on, told by its own config folder (cfg= in the .usage file, written by the statusline):
+# <special_root>\<name> -> <name>; '' = the shared login. Accepts C:\x, C:/x and /c/x forms.
+function Butler-SpecialOf([string]$cfg) {
+  if (-not $cfg) { return '' }
+  $a = $cfg.Replace('/', '\') -replace '^\\([A-Za-z])\\', '$1:\'; $r = ([string]$BUTLER.special_root).Replace('/', '\').TrimEnd('\') + '\'
+  if ($a.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { return ($a.Substring($r.Length).Split('\')[0]) }
+  return ''
+}
 # Windows opened by butler-* must use the same config folder: set CLAUDE_CONFIG_DIR only when it is not the default one.
 function Set-ButlerClaudeEnv { if ($BUTLER.claude_default) { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:CLAUDE_CONFIG_DIR = $BUTLER.claude_config_dir } }
 # Codex logins: 'default' = the normal Codex folder (CODEX_HOME of this process, else %USERPROFILE%\.codex); every sub-folder of
