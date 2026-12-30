@@ -1383,11 +1383,19 @@ function NoteStuckWatch($m) {
     if ($st.alerted) { Flash "$($st.task) 卡住的留言已進窗執行。" }
   }
 }
+function AcctExpiring($a) {
+  $n = [DateTimeOffset]::Now.ToUnixTimeSeconds(); $r = [long]$a.r7
+  return [bool]($a.known -and $r -gt $n -and ($r - $n) -le 172800 -and $a.e5 -lt 80 -and $a.e7 -lt 90)
+}
 function AcctBetter($a, $b) {   # known-with-room first, then least 5h use, then least 7d use
   if (-not $b) { return $true }
   if ($a.known -ne $b.known) { return [bool]$a.known }
   # (audit #14): 5h 0% / 7d 99% used to beat 5h 10% / 7d 20% and hit the 7-day cap (blocked for days) within minutes
   $ah = ($a.e7 -ge 90); $bh = ($b.e7 -ge 90); if ($ah -ne $bh) { return (-not $ah) }
+  # weekly quota that resets within 48 h is lost when unused: use that account first, the earliest reset first, while its
+  #   5h window still has room (< 80%). Only the choice at a switch changes; it never causes a switch by itself.
+  $as = (AcctExpiring $a); $bs = (AcctExpiring $b); if ($as -ne $bs) { return $as }
+  if ($as -and [math]::Abs([long]$a.r7 - [long]$b.r7) -gt 3600) { return ([long]$a.r7 -lt [long]$b.r7) }
   return ($a.e5 -lt $b.e5 -or ($a.e5 -eq $b.e5 -and $a.e7 -lt $b.e7))
 }
 function AcctPick($actKey, $thr, $exclude = @(), $last = @()) {
@@ -1409,7 +1417,7 @@ function AcctPick($actKey, $thr, $exclude = @(), $last = @()) {
     # threshold 100 = switch only when the server refuses; then any account under 100 qualifies
     $gate = $(if ($thr -ge 100) { 100 } else { $thr - 5 })
     if ($e5 -ge $gate -or $e7 -ge $gate) { $back = 0; if ($e7 -ge $gate) { $back = [long]$sn.r7 } elseif ($sn.r5) { $back = [long]$sn.r5 }; if ($back -and (-not $soon -or $back -lt $soon)) { $soon = $back }; continue }
-    $cand = @{ key = $k; label = $slots[$k]; e5 = $e5; e7 = $e7; known = $known }
+    $cand = @{ key = $k; label = $slots[$k]; e5 = $e5; e7 = $e7; r7 = $(if ($sn -and $sn.r7) { [long]$sn.r7 } else { [long]0 }); known = $known }
     if ($last -contains $k -or $last -contains "$($slots[$k])") { if (AcctBetter $cand $bestLast) { $bestLast = $cand }; continue }
     if (AcctBetter $cand $best) { $best = $cand }
   }
