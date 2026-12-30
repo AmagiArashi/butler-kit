@@ -1199,6 +1199,36 @@ function BlockAcct($key, $until) {
   $h = AcctBlocked; if ($h[$key] -and $h[$key] -ge $until) { return }; $h[$key] = [long]$until
   try { [IO.File]::WriteAllText("$LIVE\accounts\blocked.cfg", (($h.Keys | ForEach-Object { "$_=$($h[$_])" }) -join "`r`n") + "`r`n") } catch {}
 }
+# butler-live.ps1 marks modelStop when the login refused the window's MODEL ("out of usage
+# credits ... to keep using Fable 5.2 or /model", the personal account without bought credits). That is not a usage limit: the account is
+# not blocked and nothing switches (other models keep working on it). Once the shared
+# login has moved to a DIFFERENT account than the one that refused, the window gets one note to carry on. Which account refused = the
+# target of the last "switch ... ok=True" in switch.log at or before the refusal.
+function SwitchLogOk {
+  $p = "$LIVE\accounts\switch.log"; $mt = 0; try { $mt = [IO.File]::GetLastWriteTimeUtc($p).Ticks } catch { return @() }
+  if ($script:SwLogOk -and $script:SwLogOkMt -eq $mt) { return $script:SwLogOk }
+  $out = @()
+  try { foreach ($l in [IO.File]::ReadAllLines($p)) { if ($l -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) switch (?:\S+ )?-> (\S+) ok=True') { try { $out += @{ at = [DateTimeOffset]::new([datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)).ToUnixTimeSeconds(); label = $Matches[2] } } catch {} } } } catch {}
+  $script:SwLogOk = $out; $script:SwLogOkMt = $mt; return $out
+}
+function ModelWatch($m) {
+  if (-not $script:ModelNoted) { $script:ModelNoted = @{} }
+  $ms = @($m.sessions | Where-Object { $_.modelStop -and $_.state -notin 'dead', 'closed' }); if (-not $ms.Count) { return }
+  $cur = ActiveAcct; if (-not $cur -or (AcctBlocked)[$cur.key]) { return }   # the login in place is refusing for its limit: LimitWatch's job
+  $spw = SpecialWins; $sw = @(SwitchLogOk); $sent = @()
+  foreach ($s in $ms) {
+    if ($spw["$($s.task)"]) { continue }   # its own protected login: the shared login moving changes nothing for it
+    $k = "$($s.modelAt)|$($cur.key)"; if ($script:ModelNoted[$s.sid] -eq $k) { continue }
+    $refL = ''; $lastAt = 0; foreach ($e in $sw) { if ($e.at -le $s.modelAt) { $refL = $e.label }; if ($e.at -gt $lastAt) { $lastAt = $e.at } }
+    if (-not ($lastAt -gt ($s.modelAt + 3) -or ($script:AcctSwitchedAt -and $script:AcctSwitchedAt -gt ($s.modelAt + 3)))) { continue }   # no switch since the refusal
+    if ($refL -and $refL -eq "$($cur.label)") { continue }   # back on the account that refused: it would refuse again
+    $script:ModelNoted[$s.sid] = $k
+    $mnm = $(if ($s.modelName) { $s.modelName } else { '原本的模型' })
+    CloseNote $s.sid "!sys:本窗剛才在帳號 $(if ($refL) { $refL } else { '前一個帳號' }) 被拒:那個帳號不能用 $mnm(要另購用量額度,不是額度用完)。目前登入已換成帳號 $($cur.label),這個帳號可以用 $mnm;請從中斷處接續原本的工作。注意:Claude Code 被拒時可能已自動把本窗改成別的模型(「Switched to … for this session」),本窗現在用哪個模型請照實回報,要不要 /model 換回由 user 決定,不要自行切換;若再被同樣的訊息拒絕,就停下等 user。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。"
+    $sent += $s.task
+  }
+  if ($sent.Count) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note(model) -> $($sent -join ',') (on $($cur.label))`r`n") } catch {}; Flash "已通知 $($sent.Count) 個因模型不能用而停下的視窗接續(帳號 $($cur.label))。" }
+}
 # A window refused at the limit stays stopped even after the login is swapped (butler-live.ps1 TranscriptLimit marks it limitStop).
 # When that happens: the active account is taken as refused (unless the login was swapped after the refusal), it is blocked until its
 # reset, the login moves to the best remaining account without waiting for 95%, and each stopped window gets one note telling it to
@@ -1207,6 +1237,7 @@ function LimitWatch($m) {
   # a /login typed in a window swaps the shared login without DoAcctSwitch; treat any change of the active account as a
   # switch, or refusals that belong to the previous login get blamed on the new one (a protected account was once marked full that way)
   try { $ak = (ActiveAcct).key; if ($ak) { if ($script:LastActKey -and $ak -ne $script:LastActKey) { $script:AcctSwitchedAt = [DateTimeOffset]::Now.ToUnixTimeSeconds() }; $script:LastActKey = $ak } } catch {}
+  try { ModelWatch $m } catch {}   # windows refused for their MODEL (no block / no switch), woken once the login moved on
   $cfg = AcctAutoCfg; if (-not $cfg.enabled) { return }
   $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
   if (-not $script:LimitDone) { $script:LimitDone = @{}; $script:LimitSent = @{} }

@@ -143,7 +143,16 @@ function TranscriptLimit($tp) {
       $isA = $l.Contains('"type":"assistant"'); if (-not $isA -and -not $l.Contains('"type":"user"')) { continue }
       if ($isA -and $l -match '"apiError":"([^"]*)"') {
         $err = $Matches[1]; $txt = ''; if ($l -match '"text":"([^"]{0,160})') { $txt = $Matches[1] }
-        if ($err -match 'limit|billing|credit|quota' -or $txt -match 'limit') {
+        # "You're out of usage credits. Run /usage-credits to keep using Fable 5.2 or /model to switch models"
+        # (apiError model_requires_usage_credits, 429, no reset time) = this login may not use that MODEL at all (the paid personal
+        # account without bought credits). Other models on it work, so it is not a usage limit: never block / switch on it.
+        # LoadSessions shows it as "needs you"; LimitWatch only wakes the window once the shared login has moved to another account.
+        if ($err -eq 'model_requires_usage_credits' -or $txt -match 'requires usage credits|to keep using .{1,40} or /model') {
+          $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
+          $mn = ''; if ($txt -match 'keep using (.{1,40}?) or /model') { $mn = $Matches[1] } elseif ($txt -match '^(.{1,40}?) requires usage credits') { $mn = $Matches[1] }
+          $val = @{ at = $at; err = $err; text = $txt; resets = 0; model = $true; modelName = $mn }
+        }
+        elseif ($err -match 'limit|billing|credit|quota' -or $txt -match 'limit') {
           $at = 0; if ($l -match '"timestamp":"([^"]+)"') { try { $at = [DateTimeOffset]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() } catch {} }
           $rs = 0; if ($l -match '"resetsAt":(\d+)') { $rs = [long]$Matches[1] }
           $val = @{ at = $at; err = $err; text = $txt; resets = $rs }
@@ -344,8 +353,10 @@ function LoadSessions {
     if ($state -ne 'closed' -and $state -ne 'dead' -and $se.transcript) { $lim = TranscriptLimit ($se.transcript -replace '\\\\', '\')
       # a stop older than 6 h is still kept while its reset is ahead (or passed < 1 h ago): with every account full the wait can
       # exceed 6 h, and a window dropped from tracking never got the resume note once an account came back
-      if ($lim -and (-not $lim.at -or (($now - $lim.at) -gt 6 * 3600 -and -not ($lim.resets -and $now -le ([long]$lim.resets + 3600) -and ($now - $lim.at) -le 8 * 86400)))) { $lim = $null } }
+      if ($lim -and -not $lim.model -and (-not $lim.at -or (($now - $lim.at) -gt 6 * 3600 -and -not ($lim.resets -and $now -le ([long]$lim.resets + 3600) -and ($now - $lim.at) -le 8 * 86400)))) { $lim = $null } }
     # only subagents refused = the main thread may still be working; keep its own state then (LimitWatch notes it once it stops)
+    # the login refused this window's MODEL (not a usage limit): not a limit stop, the window waits for the user
+    $mref = $null; if ($lim -and $lim.model) { $mref = $lim; $lim = $null; $state = 'idle'; $notifT = ''; $stateAt = $mref.at; $why += "對話紀錄 $(Clock $mref.at) 最後一筆是「這個帳號不能用此模型」→ 等你換模型 / 換帳號(不算額度上限)" }
     if ($lim -and $lim.sub) { if ($state -in 'waiting', 'idle') { $why += "對話紀錄 $(Clock $lim.at) 子代理因額度被拒,主窗已停 → 上限停下" } else { $why += "對話紀錄 $(Clock $lim.at) 子代理因額度被拒(主窗還在執行)" } }
     elseif ($lim) { $state = 'idle'; $notifT = ''; $stateAt = $lim.at; $why += "對話紀錄 $(Clock $lim.at) 最後一筆是額度被拒 → 上限停下" }
     $cost = 0.0; if ($u.cost_usd) { $cost = [double]$u.cost_usd }
@@ -356,6 +367,7 @@ function LoadSessions {
     # the card shows this text: drop markdown marks (bold, inline code, heading #) so it reads as plain words
     $waitText = ($waitText -replace '\*\*|__|`', '' -replace '(^|\s)#{1,6}\s+', '$1' -replace '\\"', '"').Trim()
     if ($lim) { $waitText = "⛔ 因帳號上限被拒,已停下:$($lim.text)" }
+    elseif ($mref) { $mnm = $(if ($mref.modelName) { $mref.modelName } else { '這個模型' }); $waitText = "⛔ 目前帳號不能用 $mnm(要另購用量額度,不是額度用完):請在窗內 /model 換模型,或換回一般帳號;共用登入換到別的帳號時控制台會自動通知它接續" }
     $waitType = ''   # perm | decide | external | ''
     $dueText = ''; $dueAt = 0; $extKind = ''; $plugWhy = ''
     if ($state -in 'waiting', 'idle') {
@@ -384,7 +396,7 @@ function LoadSessions {
       $why += $(if ($plugWhy) { $plugWhy } else { switch ($waitType) { 'perm' { '通知類型是權限詢問 → 等權限' } 'external' { '訊息開頭 ⏳ → 等時間 / 等外部' } default { '停下等回覆,訊息沒有 ⏳ 標記 → 需你決定' } } })
     }
     $level = 'blue'
-    if ($state -eq 'dead' -or $waitType -eq 'perm' -or $ctx -ge 85 -or $lim) { $level = 'red' } elseif ($state -in 'waiting', 'idle' -and $waitType -ne 'external') { $level = 'yellow' }
+    if ($state -eq 'dead' -or $waitType -eq 'perm' -or $ctx -ge 85 -or $lim -or $mref) { $level = 'red' } elseif ($state -in 'waiting', 'idle' -and $waitType -ne 'external') { $level = 'yellow' }
     $waitMin = 0; if ($state -in 'waiting', 'idle' -and $stateAt) { $waitMin = [int][math]::Floor(($now - $stateAt) / 60) }
     $ageBucket = ''; if ($level -eq 'yellow') { $ageBucket = 'y'; if ($waitMin -gt 60) { $ageBucket = 'r' } elseif ($waitMin -gt 30) { $ageBucket = 'o' } }
     $taskId = ''; if ($u.task -match '^T-') { $taskId = $u.task }
@@ -398,6 +410,7 @@ function LoadSessions {
       ctx = $ctx; cost = $cost; rl5 = $u.rl_5h; rl7 = $u.rl_7d; cfg = $(if ($u.ContainsKey('cfg')) { [string]$u.cfg } else { $null }); rl5Reset = (ResetText $u.rl_5h_reset); rl7Reset = (ResetText $u.rl_7d_reset); rl7At = ($u.rl_7d_reset -as [long]); rl5At = ($u.rl_5h_reset -as [long])
       cwd = ($u.cwd -replace '\\\\', '\'); updated = $upd; age = $age; state = $state; stateAt = $stateAt
       notif = $notifT; message = ([string]$st.message -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); lastMsg = ([string]$st.last_msg -replace '\\n', ' ' -replace '\\"', '"' -replace '\*\*', '' -replace '�', ''); closedReason = $st.closed_reason
+      modelStop = [bool]$mref; modelAt = $(if ($mref) { [long]$mref.at } else { 0 }); modelName = $(if ($mref) { [string]$mref.modelName } else { '' })
       limitStop = [bool]$lim; limitAt = $(if ($lim) { [long]$lim.at } else { 0 }); limitResets = $(if ($lim) { [long]$lim.resets } else { 0 }); limitErr = $(if ($lim) { [string]$lim.err } else { '' }); limitSub = [bool]($lim -and $lim.sub); limitArmed = [bool]($lim -and $lim.armed); limitTrAt = $(if ($lim -and $se.transcript) { try { Epoch ([IO.File]::GetLastWriteTime(($se.transcript -replace '\\\\', '\'))) } catch { 0 } } else { 0 })
       started = $startedAt; events = $events; actSrc = $actSrc; pid = $ppid; noteStuck = $(if ($state -notin 'dead', 'closed') { NoteStuckOf $sid $events ($se.transcript -replace '\\\\', '\') $now } else { $null })  # 'cpu' when the state came from process-tree activity, not a hook
       level = $level; waitType = $waitType; waitMin = $waitMin; ageBucket = $ageBucket; unread = $unread; seenAt = $seenAt; lastNew = $lastNew; waitText = $waitText; dueAt = $dueAt; dueText = $dueText; extKind = $extKind   # + ⏳ 等時間 / 🔁 等 MCP
