@@ -8,6 +8,8 @@
 #   projects_root      folder that holds your projects (used by setup / open-worker)
 #   auto_switch        on | off: swap accounts automatically when one is used up (default: on)
 #   switch_at          percent of the 5h / 7d window that counts as used up (default: 100)
+#   approve_moves      on | off: when the login changes between regular accounts, answer Claude Code's "This session belongs to another
+#                      account" beforehand so open windows go on by themselves; never for protected accounts (default: on)
 #   show_codex         auto | on | off: Codex usage and the Codex account button in the console (default: auto = on when this
 #                      computer has a Codex login, i.e. an auth.json in the Codex folder or in codex_slots_dir; setup -Addon codex sets on).
 #                      auto with no login: only a "+ Codex" entry that sets Codex up from the console; off hides everything Codex
@@ -32,6 +34,7 @@ function Read-ButlerCfg([string]$root) {
     projects_root     = ''
     auto_switch       = 'on'
     switch_at         = '100'
+    approve_moves     = 'on'
     show_codex        = 'auto'
     update_check      = 'on'
     update_repo       = 'AmagiArashi/butler-kit'

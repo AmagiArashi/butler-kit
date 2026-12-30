@@ -2335,6 +2335,7 @@ function AcctAlertWatch {
   $zh = $s
   if ($s -match '^switch to (\S+) failed') { $script:RelogSig = ''; $zh = "切換到 $($Matches[1]) 失敗:它存的登入已經失效,已自動換回原帳號。底部 $($Matches[1]) 格會標橘色「⟳ 需要重登」,點它就能重新登入並切過去;自動換號會跳過它。" }
   elseif ($s -match 'protected account (\S+)') { $zh = "共用登入變成特殊帳號 $($Matches[1]),但沒有你的核准紀錄(有人在視窗裡打了 /login?)。請確認;要換回一般帳號就在控制台切換。" }
+  elseif ($s -match '^account question in open windows: (.+)$') { $zh = "換帳號後有視窗被「屬於別的帳號」選單擋住,或缺少核可(缺的已自動補):$($Matches[1])。若畫面上還停在選單,選「Continue」即可接續;詳情在 switch.log。" }
   Flash $zh $true; Toast '帳號警示' $zh 'red'
 }
 # new-version notice: butler-update-check.ps1 runs hidden at most once a day (and again after the kit itself was updated) and

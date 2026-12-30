@@ -5,6 +5,8 @@
 # Login <name> open a NEW terminal with a scratch config dir so the user can log in another account once
 #   -Import               pick up finished -Login dirs and save them as slots
 #   -Switch <label|key>   save the active login back to its slot, then put the target login in place
+#   -ApproveMoves         pre-write .claude.json approvedAccountMoves for every pair of non-protected slots (also run by
+#                         -Switch and -Sync), so windows do not stop at "This session belongs to another account"
 # Slots live in ~\.claude-accounts\<key>\ (key = first 8 chars of accountUuid, same key butler-usage.ps1 uses):
 #   claudeAiOauth.json = the "claudeAiOauth" object of .credentials.json, oauthAccount.json = the "oauthAccount" object of .claude.json.
 # Only those two objects are swapped; everything else in both files (MCP logins, settings, history) is left alone.
@@ -39,7 +41,17 @@
 # -Import leaves a login alone while its terminal is still open ("wait <dir>: login terminal still open"): the open terminal keeps
 #   refreshing the same token, so the copy saved in the slot would stop working later. Login dirs are taken oldest-first so the
 #   newest login of an account ends up in its slot. -Import -Dir <name> looks at that one login dir only (console relogin flow).
-param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect, [switch]$Sync, [string]$Dir)
+# Claude Code asks in every open window before a session goes on under another account. For the regular accounts this script writes the
+#   approvals (approvedAccountMoves in .claude.json) beforehand, so a switch does not stop the windows. Protected accounts are never
+#   written; their question stays with the user. Off: approve_moves=off in personal\butler.cfg.
+#   * approvals cover every regular account x every organization seen for a regular account (Move-Ids), and are completed again right
+#     after the login check of a switch, when the organization the login really has is known.
+#   * oauthAccount of the live account: the copy with the newer profileFetchedAt wins (Best-Acc). A window that writes ANOTHER account
+#     back is still undone; a window that writes the SAME account's old organization back does not reach the slot.
+#   * -Switch and -Sync check every open window's own session-owner against the live login (Check-Windows): gaps and windows that
+#     were stopped by the account question are logged and shown as an alert.
+#   * accounts\orgs.cfg (key=organizationUuid) = the organization of each saved login.
+param([switch]$List, [switch]$Save, [string]$Login, [switch]$Import, [string]$Switch, [string]$SpecialLogin, [string]$Remove, [switch]$Protect, [switch]$Sync, [string]$Dir, [switch]$ApproveMoves)
 $ErrorActionPreference = 'Stop'
 trap { "error: $($_.Exception.Message)"; exit 1 }
 $U8 = New-Object System.Text.UTF8Encoding($false)
@@ -47,6 +59,8 @@ $HOMEDIR = $env:USERPROFILE
 $PM = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent; . "$PSScriptRoot\butler-config.ps1"   # config folder, account slots
 $CRED = $BUTLER.claude_cred
 $CONF = $BUTLER.claude_json
+$CREDF = $CRED; $CONFF = $CONF   # names no local variable shadows ($cred / $conf below hide $CRED / $CONF: PowerShell ignores case)
+$MOVESON = ([string]$BUTLER.approve_moves -ne 'off')
 $VAULT = $BUTLER.accounts_dir
 $ACCDIR = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'coordination\live\accounts'   # kit root = two levels above core\tools (a copy can be tested on fake data)
 $LOG = Join-Path $ACCDIR 'switch.log'
@@ -111,9 +125,7 @@ function Save-Active {   # 12-01 fix: saves into the OWNER's slot (Live-Owner), 
   param($lo = $(Live-Owner))
   if (-not $lo.id) { throw 'no active Claude login found (oauthAccount missing)' }
   $cred = Get-Obj (Read-Text $CRED) 'claudeAiOauth'; if (-not $cred) { throw 'no active Claude login found (claudeAiOauth missing)' }
-  $acc = $null
-  if ($lo.how -in 'owner', 'conf-reverted') { $acc = Slot-Acc $lo.id.key }
-  if (-not $acc -and $lo.conf -and $lo.conf.key -eq $lo.id.key) { $acc = $lo.conf.acc }
+  $acc = Best-Acc $lo.id.key $(if ($lo.conf) { $lo.conf.acc }) $cred   # not always the slot copy: that one can be out of date
   if (-not $acc) { throw "owner $($lo.id.label) has no slot and .claude.json names another account; nothing saved" }
   Save-Slot $acc $cred
 }
@@ -131,6 +143,161 @@ function Write-Owner($id, $how) { Write-Atomic $OWNERF ("key=$($id.key)`r`nlabel
 function Slot-Acc($key) { $p = Join-Path (Join-Path $VAULT $key) 'oauthAccount.json'; if ([IO.File]::Exists($p)) { Read-Text $p } else { $null } }
 function Protected-List { $f = Join-Path $ACCDIR 'protected.cfg'; if (-not [IO.File]::Exists($f)) { return @() }; @([IO.File]::ReadAllLines($f, $U8) | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ }) }
 function Is-Protected($id) { $p = Protected-List; ($p -contains $id.label -or $p -contains $id.key) }
+# After the shared login changes, a running window asks "This session belongs to another account"
+#   and waits for a person. Its "Continue, and don't ask again for A -> B" answer is stored in .claude.json approvedAccountMoves
+#   as "login:<accountUuid>:<organizationUuid>>login:<accountUuid>:<organizationUuid>": true, once per DIRECTED pair. Pre-write
+#   every pair of the non-protected slots so an automatic switch never stops there. Protected accounts are left out (they stay a
+#   question for the user). Only uuids are used, no token. approve_moves=off in butler.cfg: nothing is written. Returns the number of pairs added (0 = nothing written).
+# only the two uuids and the fetch time are ever taken out of these objects; nothing else of a credential object is used
+function Get-Field($obj, $name) { [regex]::Match("$obj", '"' + $name + '"\s*:\s*"([^"]+)"').Groups[1].Value }
+function Get-Fetched($accObj) { [long]([regex]::Match("$accObj", '"profileFetchedAt"\s*:\s*(\d+)').Groups[1].Value -as [long]) }
+function Cred-Org($credObj, $key) { if ((Get-Field $credObj 'accountUuid').StartsWith($key)) { Get-Field $credObj 'organizationUuid' } else { '' } }   # '' = older login files without the ids
+# the oauthAccount to keep for account $key: its slot copy or the one in .claude.json, if that one names the same account.
+# Newer profileFetchedAt wins (Claude Code stamps it when it asks the server); a tie goes to the copy whose organization is the login's own.
+function Best-Acc($key, $confAcc, $credObj) {
+  $sa = Slot-Acc $key; $ci = $(if ($confAcc) { Ident $confAcc }); if (-not $ci -or $ci.key -ne $key) { return $sa }
+  if (-not $sa) { return $confAcc }
+  $ft = (Get-Fetched $confAcc) - (Get-Fetched $sa); if ($ft -gt 0) { return $confAcc }; if ($ft -lt 0) { return $sa }
+  $co = Cred-Org $credObj $key; if ($co -and (Get-Field $confAcc 'organizationUuid') -eq $co) { return $confAcc }
+  $sa
+}
+function Slot-Cred($key) { $p = Join-Path (Join-Path $VAULT $key) 'claudeAiOauth.json'; if ([IO.File]::Exists($p)) { Read-Text $p } else { $null } }
+function Read-Tail($p, $max) {
+  $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+  try { $take = [int][math]::Min($fs.Length, $max); $buf = New-Object byte[] $take; [void]$fs.Seek(-$take, [IO.SeekOrigin]::End); $n = $fs.Read($buf, 0, $take); $U8.GetString($buf, 0, $n) } finally { $fs.Dispose() }
+}
+# epoch of the last request Claude Code refused with "This session belongs to another account, so nothing was sent" (0 = none)
+function Last-Refused($txt) {
+  $r = 0
+  foreach ($m in [regex]::Matches($txt, '(?m)^[^\r\n]*"apiError"\s*:\s*"stored_login_refused"[^\r\n]*')) { $ts = Get-Field $m.Value 'timestamp'; if ($ts) { $r = [math]::Max($r, [DateTimeOffset]::Parse($ts).ToUnixTimeSeconds()) } }
+  $r
+}
+# open windows of the shared login: @{ name; sid; uuid; org; asked } - uuid / org = the last session-owner line of the transcript (the account
+# the session belongs to), asked = epoch of the last "belongs to another account, nothing was sent" refusal in its tail (0 = none)
+function Open-Windows {
+  $dir = $BUTLER.claude_sessions; $root = Join-Path $BUTLER.claude_config_dir 'projects'; $out = @()
+  if (-not [IO.Directory]::Exists($dir) -or -not [IO.Directory]::Exists($root)) { return $out }
+  $pdirs = [IO.Directory]::GetDirectories($root)
+  foreach ($f in [IO.Directory]::GetFiles($dir, '*.json')) {
+    try {
+      $st = Read-Text $f; $sid = Get-Field $st 'sessionId'; $wp = [regex]::Match($st, '"pid"\s*:\s*(\d+)').Groups[1].Value -as [int]
+      if (-not $sid -or -not $wp -or -not (Get-Process -Id $wp -ErrorAction SilentlyContinue)) { continue }
+      $tf = $null; foreach ($pd in $pdirs) { $c1 = Join-Path $pd "$sid.jsonl"; if ([IO.File]::Exists($c1)) { $tf = $c1; break } }
+      if (-not $tf) { continue }
+      $fs = [IO.File]::Open($tf, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+      try {
+        $take = [int][math]::Min($fs.Length, 3000000); $buf = New-Object byte[] $take
+        [void]$fs.Seek(-$take, [IO.SeekOrigin]::End); $n = $fs.Read($buf, 0, $take); $txt = $U8.GetString($buf, 0, $n)
+        $own = @([regex]::Matches($txt, '(?m)^\{"type":"session-owner"[^\r\n]*'))
+        if (-not $own.Count) { [void]$fs.Seek(0, [IO.SeekOrigin]::Begin); $n = $fs.Read($buf, 0, [math]::Min($take, 200KB)); $own = @([regex]::Matches($U8.GetString($buf, 0, $n), '(?m)^\{"type":"session-owner"[^\r\n]*')) }
+      } finally { $fs.Dispose() }
+      if (-not $own.Count) { continue }
+      $ol = $own[$own.Count - 1].Value
+      $asked = Last-Refused $txt
+      # sub-agents are refused in their own files (the window's main file can have no refusal line while the question is on screen)
+      $sd = Join-Path (Join-Path (Split-Path $tf) $sid) 'subagents'; $ow = Read-Owner; $t0 = [DateTimeOffset]::FromUnixTimeSeconds($(if ($ow) { $ow.at - 10 } else { Now-Epoch })).UtcDateTime
+      if ([IO.Directory]::Exists($sd)) { foreach ($sf in [IO.Directory]::GetFiles($sd, '*.jsonl')) { if ([IO.File]::GetLastWriteTimeUtc($sf) -ge $t0) { $asked = [math]::Max($asked, (Last-Refused (Read-Tail $sf 1000000))) } } }
+      $nm = Get-Field $st 'name'; $out += @{ name = $(if ($nm) { $nm } else { $sid.Substring(0, 8) }); sid = $sid; uuid = (Get-Field $ol 'accountUuid'); org = (Get-Field $ol 'organizationUuid'); asked = $asked }
+    } catch {}
+  }
+  $out
+}
+# uuids of the live login: the account plus every organization its two files give (normally one)
+function Live-Ids {
+  $lc = Get-Obj (Read-Text $CREDF) 'claudeAiOauth'; $la = Get-Obj (Read-Text $CONFF) 'oauthAccount'; $ow = Read-Owner
+  $k = $(if ($ow) { $ow.key } elseif ($la) { (Ident $la).key } else { return $null }); $orgs = @(); $u = ''
+  foreach ($x in @($lc, $la)) { $xu = Get-Field $x 'accountUuid'; if ($xu -and $xu.StartsWith($k)) { $u = $xu; $xo = Get-Field $x 'organizationUuid'; if ($xo -and $orgs -notcontains $xo) { $orgs += $xo } } }
+  @{ key = $k; uuid = $u; orgs = $orgs }
+}
+# "login:<account>:<organization>" of every regular (non-protected) slot x every organization known for a regular account: slot files,
+# the live login, owners of open windows ($wins), and what approvedAccountMoves already names (= history). An account that is moved
+# between known organizations is therefore covered before the move is seen. Organizations of protected accounts are never spread.
+function Move-Ids($wins) {
+  $reg = @{}; $own = @{}; $prot = @{}
+  $see = { param($obj) $xu = Get-Field $obj 'accountUuid'; $xo = Get-Field $obj 'organizationUuid'; if ($xu -and $xo -and $own.ContainsKey($xu)) { $own[$xu][$xo] = 1 } }
+  foreach ($s in @(Slots)) {
+    $a = Slot-Acc $s.key; $c1 = Slot-Cred $s.key; $u = Get-Field $a 'accountUuid'; if (-not $u) { continue }
+    if (Is-Protected $s) { foreach ($x in @($a, $c1)) { $xo = Get-Field $x 'organizationUuid'; if ($xo) { $prot[$xo] = 1 } }; continue }
+    $own[$u] = @{}; & $see $a; & $see $c1
+  }
+  $ct = Read-Text $CONFF; & $see (Get-Obj $ct 'oauthAccount'); & $see (Get-Obj (Read-Text $CREDF) 'claudeAiOauth')
+  foreach ($w in @($wins)) { if ($w -and $w.org -and $own.ContainsKey($w.uuid)) { $own[$w.uuid][$w.org] = 1 } }
+  foreach ($m in [regex]::Matches("$(Get-Obj $ct 'approvedAccountMoves')", 'login:([^:>"]+):([^:>"]+)')) { $xu = $m.Groups[1].Value; if ($own.ContainsKey($xu)) { $own[$xu][$m.Groups[2].Value] = 1 } }
+  foreach ($u in $own.Keys) { foreach ($o in $own[$u].Keys) { if (-not $prot.ContainsKey($o)) { $reg[$o] = 1 } } }
+  foreach ($u in ($own.Keys | Sort-Object)) { foreach ($o in (@($own[$u].Keys) + @($reg.Keys) | Sort-Object -Unique)) { "login:${u}:$o" } }
+}
+function Approve-Moves($wins) {
+  if (-not $MOVESON) { return 0 }
+  $ids = @(Move-Ids $wins); if ($ids.Count -lt 2) { return 0 }
+  for ($try = 0; $try -lt 5; $try++) {   # windows write this file too: start over when it changed while the new text was being made
+  $text = Read-Text $CONFF; $was = $text; $f = Find-Obj $text 'approvedAccountMoves'
+  $body = $(if ($f) { $text.Substring($f.s, $f.n) } else { '{}' })
+  $have = New-Object 'Collections.Generic.HashSet[string]'; foreach ($m in [regex]::Matches($body, '"(login:[^"]+)"\s*:')) { [void]$have.Add($m.Groups[1].Value) }
+  $add = @(foreach ($x in $ids) { foreach ($y in $ids) { if ($x -ne $y -and -not $have.Contains("$x>$y")) { "$x>$y" } } })
+  if (-not $add.Count) { return 0 }
+  $lines = ($add | ForEach-Object { '    "' + $_ + '": true' }) -join ",`n"
+  $inner = $body.Substring(1, $body.Length - 2).TrimEnd()
+  $nb = $(if ($inner.Trim()) { "{$inner,`n$lines`n  }" } else { "{`n$lines`n  }" })
+  [void]($nb | ConvertFrom-Json)   # throws on a malformed object, before anything is written (the whole file cannot be checked this way: it holds keys that differ only in case)
+  if ($f) { $text = $text.Substring(0, $f.s) + $nb + $text.Substring($f.s + $f.n) }
+  else {
+    $i = $text.IndexOf('{'); if ($i -lt 0) { throw '.claude.json has no JSON object' }
+    $text = $text.Substring(0, $i + 1) + "`n  `"approvedAccountMoves`": $nb," + $text.Substring($i + 1)
+  }
+  if ($try -lt 4 -and (Read-Text $CONFF) -cne $was) { continue }
+  Write-Atomic $CONFF $text; break
+  }
+  Note "approve-moves: added $($add.Count) account pair(s) to .claude.json approvedAccountMoves"
+  $add.Count
+}
+# Would any open window be asked now? Reads .claude.json back (a running window may have written its own copy over ours). Returns text
+# lines; each finding is logged and alerted once. Protected accounts are skipped on both sides: that question is meant to appear.
+function Check-Windows($wins) {
+  if (-not $MOVESON) { return }   # the question is expected then
+  $live = Live-Ids; if (-not $live -or -not $live.uuid -or -not $live.orgs.Count) { return }
+  $regular = @(Slots | Where-Object { -not (Is-Protected $_) } | ForEach-Object { $_.key }); if ($regular -notcontains $live.key) { return }
+  $prot = @(Slots | Where-Object { Is-Protected $_ } | ForEach-Object { $_.key })
+  $mv = "$(Get-Obj (Read-Text $CONFF) 'approvedAccountMoves')"; $ow = Read-Owner; $since = $(if ($ow) { $ow.at - 10 } else { 0 })   # -10: the credentials are swapped just before the owner is recorded
+  $nf = Join-Path $ACCDIR 'moves-seen.note'; $seen = Read-Kv $nf; $keep = @{}; $bad = @(); $msgs = @()
+  if ($ow) { foreach ($sk in $seen.Keys) { if ($sk -like "asked-*-$($ow.at)") { $keep[$sk] = 1 } } }   # once per window and switch: the refusal line may scroll out of the part that is read
+  foreach ($w in @($wins)) {
+    if (-not $w -or -not $w.uuid -or $prot -contains $w.uuid.Substring(0, [math]::Min(8, $w.uuid.Length))) { continue }
+    foreach ($o in $live.orgs) {
+      if ($w.uuid -eq $live.uuid -and $w.org -eq $o) { continue }
+      if ($mv.Contains("`"login:$($w.uuid):$($w.org)>login:$($live.uuid):$o`"")) { continue }
+      $id = "gap-$($w.sid)-$($live.key)-$o"; $keep[$id] = 1; $msgs += "$($w.name) has no approval for the live login"
+      if (-not $seen.ContainsKey($id)) { $bad += "$($w.name): no approval for $($w.uuid.Substring(0, 8))@$($w.org) -> $($live.key)@$o" }
+    }
+    if ($w.asked -and $since -and $w.asked -ge $since) {
+      $id = "asked-$($w.sid)-$($ow.at)"; $keep[$id] = 1
+      if (-not $seen.ContainsKey($id)) { $bad += "$($w.name) was stopped by the account question at $([DateTimeOffset]::FromUnixTimeSeconds($w.asked).ToLocalTime().ToString('MM-dd HH:mm:ss'))"; $msgs += "$($w.name) was asked" }
+    }
+  }
+  if ($bad.Count) { Alert "account question in open windows: $($bad -join '; ')" }
+  if ((@($keep.Keys | Sort-Object) -join ',') -ne (@($seen.Keys | Sort-Object) -join ',')) { Write-Atomic $nf ((@($keep.Keys | Sort-Object | ForEach-Object { "$_=1" }) -join "`r`n") + "`r`n") }
+  $msgs
+}
+# accounts\orgs.cfg: key=organizationUuid of every saved login. The login's own ids first (that is what requests run as), else its oauthAccount
+function Write-Orgs {
+  $l = @(foreach ($s in @(Slots | Sort-Object key)) { $o = Cred-Org (Slot-Cred $s.key) $s.key; if (-not $o) { $o = Get-Field (Slot-Acc $s.key) 'organizationUuid' }; if ($o) { "$($s.key)=$o" } })
+  $p = Join-Path $ACCDIR 'orgs.cfg'; $new = ($l -join "`r`n") + "`r`n"; if (-not [IO.File]::Exists($p) -or (Read-Text $p) -ne $new) { Write-Atomic $p $new }
+}
+# keep the live account's slot copy of oauthAccount current. Returns a text when its organization changed
+function Save-LiveAcc($key, $label) {
+  $old = Slot-Acc $key; $acc = Best-Acc $key (Get-Obj (Read-Text $CONFF) 'oauthAccount') (Get-Obj (Read-Text $CREDF) 'claudeAiOauth')
+  if (-not $old -or -not $acc -or $old -eq $acc) { return }
+  Write-Atomic (Join-Path (Join-Path $VAULT $key) 'oauthAccount.json') $acc
+  $oo = Get-Field $old 'organizationUuid'; $no = Get-Field $acc 'organizationUuid'
+  if ($oo -ne $no) { Note "organization of $label changed: $oo -> $no"; "organization of $label updated" }
+}
+# all of it, in order; every step on its own so one failure never stops a switch or a sync
+function Settle-Moves($key, $label) {
+  try { Save-LiveAcc $key $label } catch { "save-acc failed: $($_.Exception.Message)" }
+  $wins = @(); try { $wins = @(Open-Windows) } catch {}
+  try { $n = Approve-Moves $wins; if ($n) { "$n account pair(s) pre-approved" } } catch { Note "approve-moves failed: $($_.Exception.Message)"; "approve-moves failed: $($_.Exception.Message)" }
+  try { Check-Windows $wins } catch { "check-windows failed: $($_.Exception.Message)" }
+  try { Write-Orgs } catch { "write-orgs failed: $($_.Exception.Message)" }
+}
 function Alert($text) { Write-Atomic $ALERTF ("$(Now-Epoch)|$text"); Note "ALERT $text" }
 function Set-Relogin($key, $on) {
   $h = Read-Kv $RELOGF; if ($on) { $h[$key] = "$(Now-Epoch)" } elseif ($h.ContainsKey($key)) { $h.Remove($key) } else { return }
@@ -229,6 +396,8 @@ function Clean-StaleLogins {   # never finished (no .credentials.json) and untou
   }
 }
 
+if ($ApproveMoves) { $lk = Take-Lock 50; if (-not $lk) { 'approve-moves: busy (a switch is running)'; exit 8 }; if (-not $MOVESON) { 'approve-moves: off in personal\butler.cfg'; exit 0 }; $n = Approve-Moves (Open-Windows); Write-Orgs; "approve-moves: $n pair(s) added"; exit 0 }
+
 if ($Save) { $lk = Take-Lock 50; $id = Save-Active; "saved: $($id.label) ($($id.key))"; Note "save $($id.label)"; exit 0 }
 
 if ($Sync) {
@@ -259,6 +428,7 @@ if ($Sync) {
     $old = ''; if ([IO.File]::Exists($sp)) { $old = Read-Text $sp }
     if ($old -ne $live) { [void](Save-Slot $acc $live); Note "sync: live login saved into slot $($id.label)"; $out += "slot $($id.label) updated" }
   }
+  $out += @(Settle-Moves $id.key $id.label)   # also covers a newly imported slot
   "sync: owner $($id.label)$(if ($out.Count) { '; ' + ($out -join '; ') })"; exit 0
 }
 
@@ -314,6 +484,7 @@ if ($Import) {
     }
   }
   Clean-StaleLogins
+  try { Write-Orgs } catch {}
   "$n imported"; exit 0
 }
 
@@ -349,6 +520,8 @@ if ($Switch) {
   [IO.File]::Copy($CRED, (Join-Path $bk '.credentials.json'), $true); [IO.File]::Copy($CONF, (Join-Path $bk '.claude.json'), $true)
   $old = @([IO.Directory]::GetDirectories((Join-Path $VAULT '_backup')) | Sort-Object -Descending | Select-Object -Skip 10)
   foreach ($o in $old) { try { [IO.Directory]::Delete($o, $true) } catch {} }
+  # pre-answer "This session belongs to another account" for every pair before the windows see the new login
+  try { [void](Approve-Moves (Open-Windows)) } catch { Note "approve-moves failed before switch: $($_.Exception.Message)" }
   $prevAcc = $null; $prevCred = Get-Obj (Read-Text $CRED) 'claudeAiOauth'
   if ($cur) { [void](Save-Active $lo); $prevAcc = Slot-Acc $cur.key }
   $newCred = Read-Text (Join-Path $t.dir 'claudeAiOauth.json'); $newAcc = Read-Text (Join-Path $t.dir 'oauthAccount.json')
@@ -376,6 +549,8 @@ if ($Switch) {
     "not switched: the saved login of $($t.label) no longer works (log it in again); $(if ($back) { "restored $from" } else { 'nothing to restore' })"; exit 5
   }
   Set-Relogin $t.key $false
+  # the login check made Claude Code refresh the login, so its real organization is known now; complete the approvals at once
+  foreach ($x in @(Settle-Moves $t.key $t.label)) { "moves: $x" }
   Note "switch $from -> $($t.label) ok=$ok check=$chk"
   if ($script:ProbeReset) { "check-reset: $($script:ProbeReset)" }
   if ($ok) { "switched: $from -> $($t.label) (login check: $chk)" } else { "credentials switched to $($t.label), but .claude.json keeps reverting (a running window rewrites it)"; exit 2 }
