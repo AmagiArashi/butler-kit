@@ -467,7 +467,18 @@ function SessionCard($session, $ext = $null) {
   $what = [string]$session.waitText; if (-not $what) { $what = '尚無訊息' }; $what = $what 
   $message = TB $what 13.5 $C.fg; $message.MaxHeight = 42; $message.ClipToBounds = $true; $message.LineHeight = 21; $message.Margin = [Windows.Thickness]::new(0, 0, 0, 3); [void]$body.Children.Add($message)
   $delivery = '下一句帶入'; if ($session.watcher -eq 'live') { $delivery = '📡 即時' }; if ($session.notes.Count) { $delivery += " · 留言 $($session.notes.Count) 待帶入" }
-  [void]$body.Children.Add((TB "$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · $delivery · 心跳 $(Clock $session.updated)" 11.5 $C.dim $false $false))
+  $metaTB = TB "$(SpecialTag $session.task)$($session.model) · ctx $($session.ctx)% · $(ShareText $session.sid) · $delivery · 心跳 $(Clock $session.updated)" 11.5 $C.dim $false $false
+  # the preview strip is one line / expanded / hidden; hidden leaves a small 🖼 chip at the end of this line
+  $prevList = $null; $prevMode = ''; try { $prevList = PreviewListOf $session; if ($prevList) { $prevMode = PreviewModeOf $session $prevList } } catch { $prevList = $null }
+  if ($prevMode -eq 'hidden') {
+    $metaRow = New-Object Windows.Controls.DockPanel
+    $pchip = Box '#10243a' $C.info 9 '6,0'; $pchip.Child = (TB "🖼 $($prevList.Count)" 10.5 $C.info $false $false); $pchip.Margin = [Windows.Thickness]::new(6, 0, 0, 0); $pchip.VerticalAlignment = 'Center'; $pchip.Cursor = [Windows.Input.Cursors]::Hand
+    $pchip.ToolTip = "預覽已藏起來($($prevList.Count) 組)。點一下叫回來;這個窗再寫新的一組時也會自動出現。"
+    $ptask = [string]$session.task
+    $pchip.Add_MouseLeftButtonDown({ param($s0, $e0) $e0.Handled = $true }.GetNewClosure())
+    $pchip.Add_MouseLeftButtonUp({ param($s0, $e0) $e0.Handled = $true; try { SetPreviewMode $ptask 'open' } catch { Flash "預覽切換失敗:$($_.Exception.Message)" $true } }.GetNewClosure())
+    [Windows.Controls.DockPanel]::SetDock($pchip, 'Right'); [void]$metaRow.Children.Add($pchip); [void]$metaRow.Children.Add($metaTB); [void]$body.Children.Add($metaRow)
+  } else { [void]$body.Children.Add($metaTB) }
   # a console note stuck in the window's queue (NoteStuckWatch nudges it once, then asks the user to click into the window)
   if ($session.noteStuck) {
     $nsMin = [int](((NowEpoch) - [long]$session.noteStuck.at) / 60)
@@ -481,7 +492,7 @@ function SessionCard($session, $ext = $null) {
     if ($session.lifeText) { $lt = TB $session.lifeText 11.5 $(if ($session.lifeLevel -ge 2) { $C.crit } else { $C.warn }) $false $false; $lt.ToolTip = '只是提醒:長時間或高費用的窗,每次叫醒都要重讀很長的對話。建議請它寫 HANDOVER,再開新窗接手。門檻在 coordination\live\reminders.cfg'; [void]$body.Children.Add($lt) }
     if ($session.modelHint) { $mt = TB $session.modelHint 11.5 $C.dim $false $false; $mt.ToolTip = '只是提醒:依任務單或 primer 的「型態」判斷。要不要換 model 由你決定(reminders.cfg 寫 model_hint=off 可關)'; [void]$body.Children.Add($mt) }
   } catch {}
-  $ps = $null; try { $ps = PreviewStrip $session } catch { $ps = $null }; if ($ps) { [void]$body.Children.Add($ps) }   # 圖片預覽縮圖列
+  $ps = $null; if ($prevList -and $prevMode -ne 'hidden') { try { $ps = PreviewStrip $session $prevList ($prevMode -eq 'open') } catch { $ps = $null } }; if ($ps) { [void]$body.Children.Add($ps) }   # 圖片預覽縮圖列(可收合 / 藏起)
   # RUNTIME_RULES §5: close readiness / countdown / cancel
   $ci = $null; if ($script:Model -and $script:Model.close) { $ci = $script:Model.close | Where-Object { $_.task -eq $session.task } | Select-Object -First 1 }
   if ($ci) {
@@ -866,17 +877,55 @@ function Thumb($item, $w = 96, $h = 64) {
   } catch { $b = Box '#1a1f24' $C.line 4 '4,2'; $b.Width = $w; $b.Height = $h; $b.Child = (TB '無法顯示' 10 $C.dim $false); return $b }
   $bd = Box '#0b0d12' $C.line 4 '2,2'; $bd.Child = $img; return $bd
 }
-# strip under a card: newest first, up to 4 cells; click = big view (image) or default browser (html / md)
-function PreviewStrip($session) {
+# per-task view of the preview strip.
+# tmp\butler-live-ui.prevstrip, one "T-xxx=open|closed|hidden|<epoch of the choice>" per line. A choice counts only while no newer preview
+# set has arrived; otherwise: newest set not seen yet (newer than seenAt) = open, seen = one line. Never touches the preview json files.
+$PREVSF = "$PM\tmp\butler-live-ui.prevstrip"
+function ReadPreviewModes {
+  $h = @{}; if (-not [IO.File]::Exists($PREVSF)) { return $h }
+  try { foreach ($ln in [IO.File]::ReadAllLines($PREVSF)) { $i = $ln.IndexOf('='); if ($i -le 0) { continue }; $pv = $ln.Substring($i + 1) -split '\|'; $h[$ln.Substring(0, $i)] = [pscustomobject]@{ mode = $pv[0]; at = ($pv[1] -as [long]) } } } catch {}
+  return $h
+}
+function SetPreviewMode($task, $mode) {
+  $h = ReadPreviewModes; $nw = NowEpoch; $h[[string]$task] = [pscustomobject]@{ mode = $mode; at = $nw }
+  $sb = New-Object Text.StringBuilder; foreach ($k in $h.Keys) { if (($nw - [long]$h[$k].at) -gt 30 * 86400) { continue }; [void]$sb.Append("$k=$($h[$k].mode)|$($h[$k].at)`n") }
+  try { [IO.File]::WriteAllText($PREVSF, $sb.ToString(), (New-Object Text.UTF8Encoding($false))) } catch {}
+  ForceRender
+}
+function PreviewListOf($session) {
   $list = $null; if ($script:Model -and $script:Model.previews) { $list = $script:Model.previews[[string]$session.task] }
+  if (-not $list -or -not $list.Count) { return $null }; return ,@($list)
+}
+function PreviewModeOf($session, $list) {
+  $newest = $list[0]; $st = (ReadPreviewModes)[[string]$session.task]
+  if ($st -and [long]$st.at -ge [long]$newest.at -and $st.mode -in @('open', 'closed', 'hidden')) { return $st.mode }
+  if ($newest.at -gt [long]$session.seenAt) { return 'open' }; return 'closed'
+}
+# strip under a card: header line (▸/▾ toggles, ✕ hides) + when open, newest first, up to 4 cells; click = big view (image) or default browser (html / md)
+function PreviewStrip($session, $list, $open = $true) {
   if (-not $list -or -not $list.Count) { return $null }
   $v = VStack; $v.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
-  $head = HStack
+  $ptask = [string]$session.task
+  $head = New-Object Windows.Controls.DockPanel; $head.Background = [Windows.Media.Brushes]::Transparent; $head.Cursor = [Windows.Input.Cursors]::Hand
   $newest = $list[0]; $unseen = ($newest.at -gt [long]$session.seenAt)
-  if ($unseen) { $d = Dot $C.crit; $d.Width = 7; $d.Height = 7; $d.Margin = [Windows.Thickness]::new(0, 0, 5, 0); [void]$head.Children.Add($d) }
+  $xb = TB '✕' 11 $C.dim $false $false; $xb.Padding = [Windows.Thickness]::new(6, 0, 2, 0); $xb.VerticalAlignment = 'Center'; $xb.Background = [Windows.Media.Brushes]::Transparent
+  $xb.ToolTip = '藏起來:只在上一行留一顆 🖼 小鈕,點它叫回來。這個窗再寫新的一組時會自動出現。不刪任何檔。'
+  $xb.Add_MouseLeftButtonDown({ param($s0, $e0) $e0.Handled = $true }.GetNewClosure())
+  $xb.Add_MouseLeftButtonUp({ param($s0, $e0) $e0.Handled = $true; try { SetPreviewMode $ptask 'hidden' } catch { Flash "預覽切換失敗:$($_.Exception.Message)" $true } }.GetNewClosure())
+  [Windows.Controls.DockPanel]::SetDock($xb, 'Right'); [void]$head.Children.Add($xb)
+  $arrow = TB $(if ($open) { '▾' } else { '▸' }) 12 $C.info $true $false; $arrow.Margin = [Windows.Thickness]::new(0, 0, 5, 0); $arrow.VerticalAlignment = 'Center'
+  [Windows.Controls.DockPanel]::SetDock($arrow, 'Left'); [void]$head.Children.Add($arrow)
+  if ($unseen) { $d = Dot $C.crit; $d.Width = 7; $d.Height = 7; $d.Margin = [Windows.Thickness]::new(0, 0, 5, 0); [Windows.Controls.DockPanel]::SetDock($d, 'Left'); [void]$head.Children.Add($d) }
   $cap = $newest.caption; if (-not $cap) { $cap = $newest.items[0].name }
-  [void]$head.Children.Add((TB "🖼 $($list.Count) 組預覽 · 最新 $(Clock $newest.at) $cap" 11 $(if ($unseen) { $C.fg } else { $C.dim }) $false $false))
-  [void]$v.Children.Add($head)
+  [void]$head.Children.Add((TB "🖼 $($list.Count) 組預覽 · 最新 $(Clock $newest.at) $cap" 11.5 $(if ($unseen) { $C.fg } else { $C.info }) $unseen $false))
+  # a light-blue framed bar, brighter on hover (a plain line blended into the meta text)
+  $hbox = Box '#0f2236' '#24507a' 4 '6,2'; $hbox.Child = $head; $hbox.Cursor = [Windows.Input.Cursors]::Hand
+  $hbox.Add_MouseEnter({ param($s0, $e0) $s0.Background = (Br '#173352') }.GetNewClosure()); $hbox.Add_MouseLeave({ param($s0, $e0) $s0.Background = (Br '#0f2236') }.GetNewClosure())
+  $hbox.ToolTip = "$(if ($open) { '點一下收成一行' } else { '點一下展開縮圖' })(每個窗各自記住;有新的一組會自動展開,看過後自動收回一行)"
+  $hbox.Add_MouseLeftButtonDown({ param($s0, $e0) $e0.Handled = $true }.GetNewClosure())
+  $hbox.Add_MouseLeftButtonUp({ param($s0, $e0) $e0.Handled = $true; try { SetPreviewMode $ptask $(if ($open) { 'closed' } else { 'open' }) } catch { Flash "預覽切換失敗:$($_.Exception.Message)" $true } }.GetNewClosure())
+  [void]$v.Children.Add($hbox)
+  if (-not $open) { return $v }
   $row = HStack; $row.Margin = [Windows.Thickness]::new(0, 4, 0, 0); $n = 0
   foreach ($e in $list) {
     foreach ($it in $e.items) {
@@ -2196,7 +2245,8 @@ function MouseHeld { try { return ([Windows.Input.Mouse]::LeftButton -eq [Window
 function RenderSig($m) {
   $parts = @([int]((NowEpoch) / 300), $m.wait.Count, $m.perm, $m.inbox, $m.pendOpen, $m.valOpen, $m.reqs, $m.unread.Count, $m.alerts.Count, $m.gone.Count, $m.regDiff, $m.rl5, $m.rl7, $m.rl5Reset, $m.rl7Reset, [int]$m.costSum, $m.schedule.Count, $m.envAt, $script:StageTask, $script:TabPick, "acct|$((ActiveAcct).key)|$((AcctSlots).Count)", $(if ($m.codex) { "$($m.codex.p5)|$($m.codex.p7)|$($m.codex.at)" } else { 'nocodex' }))
   foreach ($ci in $m.close) { $parts += "close|$($ci.task)|$($ci.reviewed)|$($ci.missing -join ',')|$($ci.gaps -join ',')|$($ci.cdAt)|$($ci.cancelled)|$($ci.closing)|$($ci.mcpRecent)|$(if ($ci.manual) { $ci.manual.stage } else { '' })|$($ci.reports.processed.Count)" }
-  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)|$(if ($s.noteStuck) { $s.noteStuck.at })" }
+  foreach ($s in $m.sessions) { $parts += "$($s.task)|$($s.state)|$($s.notif)|$($s.notes.Count)|$($s.watcher)|$([int]($s.ctx / 5))|$(if ($script:Share) { $script:Share[$s.sid] })|$($s.waitText)|$($s.level)|$($s.waitType)|$($s.ageBucket)|$($s.unread)|$($s.lifeText)|$($s.modelHint)|$(if ($s.noteStuck) { $s.noteStuck.at })|$($s.seenAt)" }   # seenAt folds the preview strip after viewing
+  if ([IO.Directory]::Exists($HODIR)) { foreach ($pf0 in [IO.Directory]::GetFiles($HODIR, '*.pending')) { $ht = [IO.Path]::GetFileNameWithoutExtension($pf0); $parts += "ho|$ht|$((HandoverState $ht).exists)" } }   # the button turns into 審閱交接 as soon as the file is there
   $parts += "tidy|$($script:TidyItems.Count)"; $parts += "red|" + (($m.redItems | ForEach-Object { $_.key }) -join ','); $parts += "unread|$($m.unreadCount)"; $parts += "prev|$($m.prevCount)|$($m.prevLatest)"
   $parts += "timers|" + (($m.timers | ForEach-Object { "$($_.kind)|$($_.task)|$($_.text)|$($_.dueText)" }) -join ',')
   $parts += "relog|" + ((AcctRelogin).Keys -join ',')   # the 需要重登 cells follow relogin.cfg
