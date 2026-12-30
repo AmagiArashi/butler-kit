@@ -83,6 +83,7 @@
 某個窗的 Codex 額度用完:跟管家說「T-002 改用 work3 的 Codex」。管家會關掉那個窗,用同一段對話改用 work3 重開(`butler-launch.ps1 -Resume <session id> -CodexAccount work3`),做到哪都還在。
 
 ## 出問題了?
+- 控制台 Codex 那格變紅、寫「模型 … 被拒」→ 滑鼠移上去看原因。多半是 Codex CLI 太舊(`npm install -g @openai/codex@latest`)或帳號不能用那個模型(改 `config.toml` 的 `model`)。顯示的是最近一次派工的結果,修好後要再派一次才會變回正常。
 - 「找不到 codex 指令」→ 先裝 Codex CLI
 - 開窗時說「Codex account '…' is not logged in yet」→ 先跑上面第 1 步
 

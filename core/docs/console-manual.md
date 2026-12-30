@@ -18,6 +18,11 @@
 | `core/tools/butler-statusline.sh` | 各窗狀態列,同時寫心跳 `<sid>.usage`(含 5h/7d 用量) | — |
 | `core/tools/butler-note-watcher.exe` | 把控制台留言即時送進閒置的窗 | C#,重編指令見下方「重編 exe」 |
 | `core/tools/butler-launch.ps1` | 開窗唯一入口(spec 檢查、登記 ACTIVE_WINDOWS、`-Resume` 接回舊對話)。`-Kind <型態>` = primer 模板名(`core/templates/primer`、`personal/templates`、`addons/*/templates` 的 `*.md`,`_` 開頭與 README 除外),打錯會列出可用的;登記列備註開頭寫 `kind=<型態>`(沒給 = `kind=?`)。`consultant` 窗的常備鐵則不帶「修錯 / 驗收」段。窗開在工具包資料夾內時加 `--settings coordination/live/launch/worker-settings.json`(排除管家 CLAUDE.md、關自動記憶),工作窗不會讀到管家規則 | 只能 ASCII(中文標題比對用 `\uXXXX`) |
+| `core/tools/butler-handover.ps1` | 換新窗:把腳本收集的事實(git 狀態、request、reply、舊對話紀錄路徑)補到交接檔尾端;重跑只換那一段 | UTF-8 有 BOM |
+| `core/tools/butler-relaunch.ps1` | 換新窗的關與開:讀出原本的參數 → `butler-close` → `butler-launch -Handover` → 更新登記列的地址。`-DryRun` 只印計畫。讀不到的值就停下,不猜 | 只能 ASCII |
+| `core/tools/butler-manager-restart.ps1` | 重啟管家:請舊管家寫交接 → 等閒置 → 正常關閉 → 開新管家並等 `/boot`。狀態檔 `tmp\butler-mgr-restart.state`,控制台只負責顯示與寫回答檔 | UTF-8 有 BOM |
+| `core/tools/butler-session-env-clean.ps1` | 刪掉 `session-env` 裡重複的環境設定行;只刪和後面完全相同的行,檔案裡有任何看不懂的行就整檔不動 | 只能 ASCII |
+| `core/tools/butler-codex-health.ps1` | 讀 Codex 對話紀錄,判斷最近一次派工的結果;由 `butler-usage.ps1` 載入 | 只能 ASCII |
 | `core/tools/butler-nudge.ps1` | 對某個 claude.exe 的主控台寫一筆焦點事件和一筆視窗大小事件(不送按鍵),喚醒留言卡在佇列的窗;由控制台 `NoteStuckWatch` 呼叫。exit 0 = 已寫入、2 = pid 不對或不是 claude、5 = attach 失敗、6 = 開 CONIN$ 失敗、7 = 寫入失敗 | 只能 ASCII |
 | `addons/mascot/butler-live-mascot.ps1` | 桌面提醒角色:取代 Windows 通知;右鍵換角色 / 大小 / 收起通知面板(不刪提醒)/ 隱藏角色(只留 🐾,點了回來);控制台上方「🐱 桌面角色」「🔔 Windows 通知」兩個開關(通知關 = `tmp\butler-toast.off`,butler-toast.ps1 直接丟棄);點泡泡或角色 = 控制台最大化 + 停靠該窗(管家窗只切過去)。多件在等 = 清單卡(一窗一列,最多 4 列 + 還有 N 件;離開清單 = 已處理 →「✔ 已處理 · 下一件 →」,點了才停靠) | UTF-8 有 BOM |
 | `addons/slack/butler-live-slack.ps1` | Slack「推手機」:只看手動開關 `push_phone`(控制台頂列「📱 推手機」、角色右鍵、角色身上 📱)。紅件立即、黃件(decide)等滿 `yellow_after_min`、≥2 件時每 `digest_min` 最多一則彙總、`quiet` 時段只推紅;同一件一次(帳本 `tmp/butler-slack-sent.json`),重新打開開關 = 還在等的件補送一次;每小時上限 20 則。只送摘要(路徑換成 ‹路徑›)。`enabled=off` = 試跑,只寫 `tmp/butler-slack.log`。不經 Claude、不耗 token | UTF-8 有 BOM |
@@ -64,6 +69,8 @@
 - **登入視窗沒關就匯入 = 兩份同一組續期憑證**:續期憑證每續一次就換新、舊的作廢;存檔和還開著的登入視窗誰先續期誰活,另一份下次使用時變成 auth 失敗(登入窗開了一整天,隔夜自動換號就切不過去)。所以 `-Import` 遇到開著的登入終端機就不匯入,說明文字一律提醒先 `/exit`。
 - **留言卡在視窗的佇列**:控制台留言送進閒置的窗後,偶爾 Claude Code 收下了(對話紀錄有 `enqueue`)卻不開始處理,要等人點一下那個窗才放出;觀察到的共同點是上一回合以用量上限錯誤(apiError)結束,但同樣情況多數時候是正常的,真因不明。偵測:`butler-live.ps1` `NoteStuckOf` —— 最新一則 `note_pushed`(不含 `raw|`)已滿 90 秒、對話紀錄 90 秒沒寫入 → 讀對話紀錄最後 512 KB,找最後一個帶控制台留言標籤(`[PM 控制台留言 ·`、`[控制台自動訊息 ·`、`[控制台轉送 ·`)的 `enqueue`,之後沒有 `dequeue` / `remove` 就判定卡住(session 加 `noteStuck = @{at; text}` 與 `pid`)。處理:`butler-live-ui.ps1` `NoteStuckWatch` 第一次判定就跑 `butler-nudge.ps1 -TargetPid <pid>`(不送按鍵、不重送留言);120 秒後還卡著 → 紅字 Flash、紅色通知、卡片紅框加「⚠ 控制台留言沒進窗 / 換號後沒接續」一行,請 user 到窗內點一下。每一步寫進該窗 `<sid>.events`:`note_stuck|queued Ns|pid=` → `note_nudge|exit=N` → `note_stuck|alert Ns` → `note_released|…` 或 `note_stuck|window gone`。`note_nudge` 後幾秒內出現 `note_released` = 喚醒有效;要等 user 點窗(`alerted=True` 之後才放出)= 無效。
 - **WPF 版面:ScrollViewer 不能放進直向 StackPanel、圖不能信檔案的 DPI**:StackPanel 給子項無限高,裡面的 ScrollViewer / Image 永遠照原尺寸排、超出的被裁掉;要會縮放的區塊放 DockPanel / Grid 的填滿格。WPF 用圖檔記的 DPI 換算顯示大小(有些工具產的圖記 25.4 DPI,會放大將近 4 倍),所以預覽大圖用「像素 ÷ 螢幕 DPI 比例」定大小:預設縮到視窗(不放大小圖),「原始大小(可捲動)」切成 1:1 加捲軸。
+- **換帳號的同意是有方向、分組織的**:`.claude.json` 的 `approvedAccountMoves` 一筆只管「A 帳號的 X 組織 → B 帳號的 Y 組織」。`butler-account.ps1` 補齊一般帳號之間的每一種組合,切換後與每次同步再檢查開著的窗;特殊帳號一律不寫。
+- **管家窗的 Unity 佔位路徑**:`butler-manager.ps1` 把 `UNITY_PROJECT_PATH` 指到不存在的資料夾,Unity MCP 就連不到任何 Unity。從管家開的控制台會繼承這個值,所以 `butler-launch.ps1` 開工作窗時要清掉(只清佔位路徑,使用者自己設的不動)。
 - 兩套安裝在同一台電腦時視窗標題會一樣:非預設安裝的標題自動加 ` [window_tag]`,找窗只認自己的標記。
 
 ### 控制台維護窗

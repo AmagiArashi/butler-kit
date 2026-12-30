@@ -41,6 +41,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 -Ask
 | 第一次安裝 | [開始使用](docs/getting-started.md) |
 | 先試裝,不動平常的 Claude | [先試裝](docs/how-to/test-install.md) |
 | 開一個工作窗 | [開一個工作窗](docs/how-to/open-worker.md) |
+| 對話太長,換新窗 / 重啟管家 | [換新窗](docs/how-to/new-window.md)、[重啟管家](docs/how-to/restart-manager.md) |
 | 加帳號 / 自動換帳號 | [新增帳號](docs/how-to/add-account.md)、[帳號自動接力](docs/how-to/auto-switch.md) |
 | 多個 Codex 帳號 / 和 Claude 帳號差在哪 | [多個 Codex 帳號](docs/how-to/addon-codex.md#多個-codex-帳號)、[為什麼不一樣](docs/how-to/addon-codex.md#claude-帳號和-codex-帳號為什麼不一樣) |
 | 桌面角色 / Slack / Codex / Gemini | [mascot](docs/how-to/addon-mascot.md)、[slack](docs/how-to/addon-slack.md)、[codex](docs/how-to/addon-codex.md)、[gemini](docs/how-to/addon-gemini.md) |

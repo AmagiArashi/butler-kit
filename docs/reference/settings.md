@@ -11,6 +11,7 @@
 | `projects_root` | butler-kit 的上一層 | 資料夾路徑 | 你的專案放哪 | `projects_root=C:\work` |
 | `auto_switch` | `on` | `on`、`off` | 帳號用完自動換(沒有 `auto.cfg` 時的預設) | `auto_switch=off` |
 | `switch_at` | `100` | 50~100 | 用到幾 % 算用完;100 = 被拒才換 | `switch_at=95` |
+| `approve_moves` | `on` | `on`、`off` | 換帳號時,先替一般帳號回答 Claude Code 的「This session belongs to another account」,開著的窗不會停下來等你按。特殊帳號永遠不包含在內。`off` = 每個窗自己確認(已寫進 `.claude.json` 的同意不會收回) | `approve_moves=off` |
 | `accounts_dir` | 見說明 | 資料夾路徑 | 存帳號登入的地方。預設:設定資料夾是預設時 `%USERPROFILE%\.claude-accounts`,否則 `<設定資料夾>-accounts` | (通常不用填) |
 | `show_codex` | `auto` | `auto`、`on`、`off` | 控制台顯示 Codex 用量與「⚙ Codex 帳號」。`auto` = 這台電腦登入過 Codex 就顯示;還沒登入過時只顯示「+ Codex」,點了從控制台登入。`off` = 完全不顯示 | `show_codex=off` |
 | `codex_slots_dir` | `%USERPROFILE%\.codex-slots` | 資料夾路徑 | 第二個以後的 Codex 帳號放在這裡,一個帳號一個資料夾(見[打開 Codex 功能](../how-to/addon-codex.md#多個-codex-帳號)) | (通常不用填) |
@@ -46,9 +47,11 @@
 | `accounts\live-owner.cfg` | `butler-account.ps1`(切換 / 每 5 分鐘同步) | 目前登入是哪個帳號的(`key`、`label`、`at`、`how`)。控制台、用量、自動切換都先看它,不看 `.claude.json`(開著的視窗可能把舊帳號寫回去)。不用手改 |
 | `accounts\relogin.cfg` | `butler-account.ps1` | `key=時間`:存的登入已經失效的帳號。自動切換跳過、手動切換拒絕;用「+ 帳號」重新登入匯入後自動清掉 |
 | `accounts\account-alert.txt` | `butler-account.ps1` | `時間\|內容`:要你馬上知道的事(切換檢查失敗已換回、共用登入變成沒核准的特殊帳號)。控制台有新內容就跳紅字一次 |
+| `accounts\orgs.cfg` | `butler-account.ps1` | 每個帳號屬於哪個組織(`key=組織編號`),換帳號免確認用。不用手改 |
+| `codex-health.json` | `butler-usage.ps1` | 每個 Codex 帳號最近一次派工的結果,控制台底部顯示用。`show_codex=off` 時不寫 |
 | `accounts\switch.log` | `butler-account.ps1` / 控制台 | 切換、同步、接續通知的紀錄 |
 | `slack.cfg` | 控制台(第一次開時產生) | Slack 附屬功能設定,見 [addon-slack](../how-to/addon-slack.md) |
-| `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
+| `reminders.cfg` | 你(選填) | 卡片提醒門檻,`key=value` 一行一個:`life1_usd=300`、`life1_days=7`(🟡 建議寫交接、換新窗)、`life2_usd=500`、`life2_days=14`(🔴);`ctx_handover=60`:內文用到幾 % 建議[換新窗](../how-to/new-window.md),`0` = 不提醒;`model_hint=off` 關掉「💡 可改 Sonnet」;`model_hint_words=顧問\|分析\|…` 哪些型態算顧問類。只是提醒,不會自動做任何事 |
 | `mgr-wake.cfg` | 你(選填) | `enabled=off` 關掉「有新報告 / request 就叫醒管家」(預設開)。管家自己的背景監看已經提醒過的檔不會再叫;`interval_min=<分鐘>`(預設 10,1~120):新檔先收集,每 N 分鐘最多叫醒一次、合成一則,省下管家重讀上下文的額度 |
 | `manager-notified.txt` | 管家的背景監看 | 已提醒過的報告 / request 檔名,每個只提醒一次 |
 | `reply-ack.txt` | 控制台「已處理(對應窗看過了)」鈕 | 已確認處理的 reply(`檔名|修改時間`);檔案再改過就會重新提醒 |

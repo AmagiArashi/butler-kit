@@ -887,7 +887,7 @@ function ManagerRow($mgr) {
   }
   if ($rs.running) {
     if ($rs.stage -eq 'ask-skip') { [void]$a.Children.Add((Btn '回答…' { MgrRestartAskPopup (MgrRestartState) }.GetNewClosure() $true 12)) }
-    if ($rs.stage -in 'handover', 'ask-skip', 'close', 'await-exit') { $cb = Btn '取消重啟' { MgrRestartAnswer 'cancel'; Flash '已送出取消;舊管家不會被關(已送出的交接留言收不回)。' }.GetNewClosure() $false 12; [void]$a.Children.Add($cb) }
+    if ($rs.stage -in 'handover', 'ask-skip', 'close', 'await-exit') { $cb = Btn '取消重啟' { MgrRestartAnswer 'cancel'; Flash "已送出取消;舊$($MgrName)不會被關(已送出的交接留言收不回)。" }.GetNewClosure() $false 12; [void]$a.Children.Add($cb) }
   } elseif ($mgr) { $rb = Btn "🔄 重啟$($MgrName)" { MgrRestartPopup $mgr }.GetNewClosure() $false 12; $rb.ToolTip = "請舊$($MgrName)寫交接 → 正常關掉 → 開新$($MgrName)並自動 /boot(會先跳確認)"; [void]$a.Children.Add($rb) }
   else { [void]$a.Children.Add((Btn "開$($MgrName)" { OpenManager }.GetNewClosure() $false 12)) }
   [void]$v.Children.Add($a); $box.Child = $v
