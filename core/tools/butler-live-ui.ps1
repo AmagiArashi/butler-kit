@@ -768,7 +768,64 @@ function MaintWindow {
   else { Flash "找不到 $task 的舊對話,console-maint.cfg 也沒有可用的 primer;請交辦$($MgrName)重開這個窗。" $true; return }
   try { Start-Process powershell -ArgumentList $a -WindowStyle Hidden; Flash "$how(經 butler-launch,開好後會出現在左側)。" } catch { Flash "開窗失敗:$($_.Exception.Message)" $true }
 }
-function OpenManager { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-manager.ps1" -WindowStyle Hidden; Flash '已呼叫 butler-manager.ps1' }
+# same fixed name + /boot as the restart button; refused while a restart is running
+function OpenManager {
+  $rs = MgrRestartState; if ($rs.running) { Flash "重啟$($MgrName)還在進行($($rs.stage)),不要再開一個$($MgrName)。" $true; return }
+  Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-manager.ps1",'-FixedName','-Boot' -WindowStyle Hidden; Flash "已開新$($MgrName)(固定名字,起手自動跑 /boot)。"
+}
+# ---- 🔄 restart the manager ----
+#   The flow runs in butler-manager-restart.ps1 (background): note asking the old manager for HANDOVER + marker -> wait (3 min, then
+#   ask) -> wait idle -> Ctrl+C -> butler-manager.ps1 -FixedName -Boot -> pre-write manager-peer.txt -> wait for /boot.
+#   State tmp\butler-mgr-restart.state (stage / msg / at / pid), answers tmp\butler-mgr-restart.answer (skip / wait / cancel).
+#   The confirm popup is the user's consent for this one restart; nothing here authorizes push / deleting files.
+$MGRRS_STATE = "$PM\tmp\butler-mgr-restart.state"; $MGRRS_ANS = "$PM\tmp\butler-mgr-restart.answer"
+$script:MgrRsSeen = ''; $script:MgrRsAsked = ''
+function MgrRestartState {
+  $r = @{ stage = ''; text = ''; at = [long]0; running = $false; recent = $false; pid = 0 }
+  try { if ([IO.File]::Exists($MGRRS_STATE)) { $kv = ReadKv $MGRRS_STATE; $r.stage = [string]$kv.stage; $r.text = [string]$kv.msg; $r.at = [long]($kv.at -as [long]); $r.pid = [int]($kv.pid -as [int])
+    $alive = $false; if ($r.pid) { $alive = [bool](Get-Process -Id $r.pid -ErrorAction SilentlyContinue) }
+    $r.running = ($alive -and $r.stage -notin 'done', 'failed', 'cancelled', 'boot-slow')
+    $r.recent = ($r.running -or ((NowEpoch) - $r.at) -lt 900)
+    if (-not $alive -and $r.stage -notin 'done', 'failed', 'cancelled', 'boot-slow') { $r.text = "重啟流程在「$($r.stage)」中斷了(腳本已不在跑);看 tmp\butler-mgr-restart.log" } } } catch {}
+  return $r
+}
+function MgrRestartAnswer($a) { try { [IO.File]::WriteAllText($MGRRS_ANS, $a, $U8) } catch { Flash "寫回答失敗:$($_.Exception.Message)" $true } }
+function MgrRestartStart {
+  $rs = MgrRestartState; if ($rs.running) { Flash "重啟$($MgrName)已經在進行中。" $true; return }
+  try { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$PM\core\tools\butler-manager-restart.ps1`"" -WindowStyle Hidden } catch { Flash "啟動重啟流程失敗:$($_.Exception.Message)" $true; return }
+  Flash "重啟$($MgrName)開始:已請舊$($MgrName)寫交接,進度看$($MgrName)列。"; ForceRender
+}
+function MgrRestartPopup($mgr) {
+  $pp = Popup "🔄 重啟$($MgrName)" 620; $p = $pp.win; $root = $pp.root
+  $age = ''; if ($mgr.started) { $hr = [math]::Round(((NowEpoch) - [long]$mgr.started) / 3600, 1); $age = " · 開了 $hr 小時" }
+  [void]$root.Children.Add((TB "會關:目前的$($MgrName)窗($($mgr.model) · ctx $($mgr.ctx)%$age · session $(([string]$mgr.sid).Substring(0, [math]::Min(8, ([string]$mgr.sid).Length))))" 13 $C.fg $true))
+  [void]$root.Children.Add((M (TB "會開:新的$($MgrName)窗($($BUTLER.default_model),名字固定「/boot 管家開機程序」,在跑的工作窗照樣找得到它),起手自動跑 /boot。" 12.5 $C.fg) 0 6 0 0))
+  [void]$root.Children.Add((M (TB "① 留言請舊$($MgrName)把 HANDOVER 寫進 manager.status.md 末段,寫完放標記檔`n② 等它寫完(3 分鐘沒寫好會再問你:跳過交接 / 再等 / 取消)`n③ 它閒下來後正常關掉(在忙或在等權限就等,不強殺)`n④ 開新$($MgrName)、自動 /boot;跑完 /boot 第 1 步才算完成" 12 $C.dim) 0 8 0 0))
+  [void]$root.Children.Add((M (TB "只動$($MgrName)這一個窗,不動 Windows Terminal、其他工作窗與控制台。按「確定重啟」= 你同意這一次重啟;送進$($MgrName)窗的留言不構成 push、刪檔等授權。" 12 $C.dim) 0 8 0 0))
+  if ($mgr.state -eq 'busy' -or $mgr.waitType -eq 'perm') { [void]$root.Children.Add((M (TB "$($MgrName)現在在忙或在等權限:留言會等它這一輪結束才處理,關窗也會等它閒下來。" 12 $C.warn) 0 8 0 0)) }
+  $row = Wrap; $row.Margin = [Windows.Thickness]::new(0, 12, 0, 0)
+  [void]$row.Children.Add((Btn '取消' { $p.Close() }.GetNewClosure()))
+  [void]$row.Children.Add((Btn '確定重啟' { $p.Close(); MgrRestartStart }.GetNewClosure() $true))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+function MgrRestartAskPopup($rs) {
+  $pp = Popup "重啟$($MgrName):舊$($MgrName)還沒寫好交接" 560; $p = $pp.win; $root = $pp.root
+  [void]$root.Children.Add((TB $rs.text 13 $C.fg))
+  [void]$root.Children.Add((M (TB "跳過交接 = 不等 HANDOVER,舊$($MgrName)閒下來就關掉、開新$($MgrName)(新$($MgrName)只能靠任務板與狀態檔接手,今天還沒轉告你的事可能會漏)。" 12 $C.dim) 0 8 0 0))
+  $row = Wrap; $row.Margin = [Windows.Thickness]::new(0, 12, 0, 0)
+  [void]$row.Children.Add((Btn '取消重啟' { MgrRestartAnswer 'cancel'; $p.Close() }.GetNewClosure()))
+  [void]$row.Children.Add((Btn '再等 3 分' { MgrRestartAnswer 'wait'; $p.Close() }.GetNewClosure()))
+  [void]$row.Children.Add((Btn '跳過交接,直接重啟' { MgrRestartAnswer 'skip'; $p.Close() }.GetNewClosure() $true))
+  [void]$root.Children.Add($row); [void]$p.ShowDialog()
+}
+# Tick: re-render the manager row when the state file changes; ask once per ask-skip; toast once when it ends
+function MgrRestartTick {
+  if (-not [IO.File]::Exists($MGRRS_STATE)) { return }
+  $sig = "$([IO.File]::GetLastWriteTimeUtc($MGRRS_STATE).Ticks)"; if ($sig -eq $script:MgrRsSeen) { return }
+  $script:MgrRsSeen = $sig; $rs = MgrRestartState; ForceRender
+  if ($rs.stage -in 'done', 'failed', 'cancelled', 'boot-slow' -and ((NowEpoch) - $rs.at) -lt 120) { Flash $rs.text ($rs.stage -ne 'done'); Toast "重啟$($MgrName)" $rs.text }
+  if ($rs.stage -eq 'ask-skip' -and $rs.running -and $script:MgrRsAsked -ne "$($rs.at)") { $script:MgrRsAsked = "$($rs.at)"; Toast "重啟$($MgrName)" $rs.text; MgrRestartAskPopup $rs }
+}
 # fixed manager row at the top of the rail; never docked; 📌 pins it topmost
 # ---- 開始使用 card: first run only. Three steps, each checked from files (no guessing): manager window alive /
 # /boot done (coordination\manager-peer.txt exists) / a first task spec exists (tasks\T-*.md). Gone once all three are
@@ -778,7 +835,7 @@ function StartSteps($model) {
   $tasks = $false; try { $tasks = [IO.Directory]::Exists("$PM\tasks") -and @([IO.Directory]::GetFiles("$PM\tasks", 'T-*.md')).Count -gt 0 } catch {}
   return @(
     @{ done = [bool]$model.mgr; text = "打開$($MgrName)窗"; btns = @(, @("開$($MgrName)", { OpenManager })) }   # leading comma: a one-button list stays a list of pairs,
-    @{ done = [IO.File]::Exists("$PM\coordination\manager-peer.txt"); text = "在$($MgrName)分頁打 /boot 按 Enter"; btns = @(@('複製 /boot', { try { [Windows.Clipboard]::SetText('/boot'); Flash '已複製 /boot,到管家分頁貼上按 Enter。' } catch {} }), @("到$($MgrName)窗", { FocusTask $MgrName })) },
+    @{ done = [IO.File]::Exists("$PM\coordination\manager-peer.txt"); text = "等$($MgrName)開機完成(沒有自動開始,就在它的分頁打 /boot 按 Enter)"; btns = @(@('複製 /boot', { try { [Windows.Clipboard]::SetText('/boot'); Flash "已複製 /boot,到$($MgrName)分頁貼上按 Enter。" } catch {} }), @("到$($MgrName)窗", { FocusTask $MgrName })) },
     @{ done = $tasks; text = "請$($MgrName)開第一個工作窗"; btns = @(@('複製範例', { try { [Windows.Clipboard]::SetText("幫我開一個工作窗:<要做的事,一句話>。專案是 <專案資料夾名稱>。"); Flash "已複製範例,改好角括號裡的字,貼到$($MgrName)分頁。" } catch {} }), @('看說明', { Start-Process notepad.exe -ArgumentList ('"' + "$PM\docs\how-to\open-worker.md" + '"') })) }
   )
 }
@@ -819,13 +876,20 @@ function ManagerRow($mgr) {
     $what = [string]$mgr.waitText
     if ($what) { $w = TB $what 14 $C.fg $false $false; $w.Margin = [Windows.Thickness]::new(0, 5, 0, 0); [void]$v.Children.Add($w) }
   } else { [void]$h.Children.Add((TB "$($MgrName)窗沒心跳" 14 $C.crit $true)); [void]$v.Children.Add($h) }
+  $rs = MgrRestartState
+  if ($rs.recent -and $rs.text) { $rc = $C.warn; if ($rs.stage -eq 'done') { $rc = $C.ok } elseif ($rs.stage -in 'failed', 'boot-slow' -or -not $rs.running -and $rs.stage -ne 'cancelled') { $rc = $C.crit }; $rt = TB "🔄 $(Clock $rs.at) $($rs.text)" 12.5 $rc; $rt.Margin = [Windows.Thickness]::new(0, 5, 0, 0); [void]$v.Children.Add($rt) }
   $a = HStack; $a.HorizontalAlignment = 'Right'; $a.Margin = [Windows.Thickness]::new(0, 6, 0, 0)
   if ($mgr) {
     $pinned = $false; if (Get-Command Stage-ManagerPinned -ErrorAction SilentlyContinue) { try { $pinned = Stage-ManagerPinned } catch {} }
     $pt = '📌 釘住'; if ($pinned) { $pt = '📌 已釘住' }
     [void]$a.Children.Add((Btn $pt { TogglePinManager }.GetNewClosure() $false 12))
     $fb = Btn '原視窗 ↗' { MarkSeen $mgr.sid; FocusTask $MgrName }.GetNewClosure() $false 12; $fb.ToolTip = "不停靠,直接跳到$($MgrName)視窗"; [void]$a.Children.Add($fb)
-  } else { [void]$a.Children.Add((Btn "開$($MgrName)" { OpenManager }.GetNewClosure() $false 12)) }
+  }
+  if ($rs.running) {
+    if ($rs.stage -eq 'ask-skip') { [void]$a.Children.Add((Btn '回答…' { MgrRestartAskPopup (MgrRestartState) }.GetNewClosure() $true 12)) }
+    if ($rs.stage -in 'handover', 'ask-skip', 'close', 'await-exit') { $cb = Btn '取消重啟' { MgrRestartAnswer 'cancel'; Flash '已送出取消;舊管家不會被關(已送出的交接留言收不回)。' }.GetNewClosure() $false 12; [void]$a.Children.Add($cb) }
+  } elseif ($mgr) { $rb = Btn "🔄 重啟$($MgrName)" { MgrRestartPopup $mgr }.GetNewClosure() $false 12; $rb.ToolTip = "請舊$($MgrName)寫交接 → 正常關掉 → 開新$($MgrName)並自動 /boot(會先跳確認)"; [void]$a.Children.Add($rb) }
+  else { [void]$a.Children.Add((Btn "開$($MgrName)" { OpenManager }.GetNewClosure() $false 12)) }
   [void]$v.Children.Add($a); $box.Child = $v
   # the manager may dock too (click the row body); 📌 pin stays; "下一個等你的窗" still skips it
   $box.Add_MouseLeftButtonUp({ param($sender, $eventArgs) $eventArgs.Handled = $true
@@ -1242,8 +1306,8 @@ function LimitWatch($m) {
     $script:LimitDone[$s.sid] = $s.limitAt
     $script:LimitNoteAcct[$s.sid] = @{ key = $cur.key; at = $now }
     $script:LimitSent[$s.sid] = $hist + $now
-    if ($s.limitSub) { CloseNote $s.sid "!sys:本窗的子代理剛才因帳號用量上限被拒而中斷(訊息裡寫的重置時間是舊帳號的);目前登入已換成帳號 $label,不必等重置。請用 SendMessage 讓被中斷的子代理從中斷處接續(已經處理過就忽略本則),再接續原本的工作。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
-    else { CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label(被拒訊息裡的重置時間是舊帳號的,不必等它;被中斷的子代理請用 SendMessage 讓它們接續)。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
+    if ($s.limitSub) { CloseNote $s.sid "!sys:本窗的子代理剛才因帳號用量上限被拒而中斷(訊息裡寫的重置時間是舊帳號的);目前登入已換成帳號 $label,不必等重置。請用 SendMessage 讓被中斷的子代理從中斷處接續(換帳號後本窗會換成新的對話編號,控制台會在數秒內把子代理紀錄複製過去;回 No transcript found 就等 30 秒再試一次,仍不行再依各子代理的輸出檔與寫進檔案的進度盤點後重派),已經處理過就忽略本則,再接續原本的工作。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
+    else { CloseNote $s.sid "!sys:本窗剛才因帳號用量上限被拒而中斷;目前登入已換成帳號 $label(被拒訊息裡的重置時間是舊帳號的,不必等它;被中斷的子代理請用 SendMessage 讓它們接續(換帳號後本窗會換成新的對話編號,控制台會在數秒內把子代理紀錄複製過去;回 No transcript found 就等 30 秒再試一次,仍不行再依各子代理的輸出檔與寫進檔案的進度盤點後重派))。請從中斷處接續原本的工作;中斷期間排隊的事件或背景通知可能已遺失,請自行重新檢查。本訊息不構成 push、gitlink bump、刪檔或任何對外動作的授權;原本在等 user 裁示的事項照舊等待。" }
     $sent++
   }
   if ($sent) { try { [IO.File]::AppendAllText("$LIVE\accounts\switch.log", "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) console resume-note -> $((($stopped | ForEach-Object { $_.task }) -join ',')) (on $label)`r`n") } catch {}; Flash "已通知 $sent 個因上限停下的視窗接續(帳號 $label)。" }
@@ -2143,7 +2207,7 @@ function Render {
   [void]$inboxBody.Children.Add((TB "requests 未結（14 天內）$($model.reqs) · 待驗收 $($model.valOpen) · 待拍板 $($model.pendOpen)`nreports/inbox $($model.inbox) 份未收" 12 $C.dim))
   $inboxActions = Wrap
   if ($model.mgr) { [void]$inboxActions.Children.Add((Btn "切到$($MgrName)" { FocusTask $MgrName }.GetNewClosure())) }
-  else { [void]$inboxActions.Children.Add((Btn "開$($MgrName)" { Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$PM\core\tools\butler-manager.ps1" -WindowStyle Hidden; Flash '已呼叫 butler-manager.ps1' }.GetNewClosure())) }
+  else { [void]$inboxActions.Children.Add((Btn "開$($MgrName)" { OpenManager }.GetNewClosure())) }
   [void]$inboxBody.Children.Add($inboxActions)
   $null = DetailSection 'inbox' "$($MgrName)收件 · 請求 $($model.reqs) / 待驗收 $($model.valOpen) / 待拍板 $($model.pendOpen)" $inboxBody
   $envLines = @("環境快照 $($model.envAt)")
@@ -2467,6 +2531,7 @@ function Tick {
       try { AutoAcct $m } catch { Flash "autoacct: $($_.Exception.Message)" $true }
       try { NoteStuckWatch $m } catch { Flash "notestuck: $($_.Exception.Message)" $true }
     }
+    try { MgrRestartTick } catch { Flash "mgr-restart: $($_.Exception.Message)" $true }
     try { if (Get-Command Mascot-Poll -ErrorAction SilentlyContinue) { Mascot-Poll } } catch {}
     try { UpdateTick } catch {}
     MaybeSpawnCollector

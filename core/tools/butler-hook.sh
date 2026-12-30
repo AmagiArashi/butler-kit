@@ -74,6 +74,33 @@ fwrel() {
   return 0
 }
 
+# Subagents survive an account switch: Claude Code binds a session id to one account (transcript line "session-owner"). After the
+# shared login changes, the window's next prompt continues in a NEW session id (SessionStart source=fork, same process = same
+# messaging pipe) and the subagents' transcripts stay under <old sid>\subagents\, so SendMessage <agent id> answers "No transcript
+# found". Copying agent-*.jsonl / .meta.json into <new sid>\subagents\ lets SendMessage resume them. Sources = every other .session
+# of this same pipe. Background subshell (one cp), never overwrites (cp -n), logged as subagent_carry in .events.
+carry_subagents() {
+  [[ -n $CLAUDE_CODE_MESSAGING_SOCKET && -n $TR ]] || return 0
+  local f k v sk st sid newd p srcs=()
+  p=${TR//\\\\/\\}; p=${p//\\//}; newd=${p%.jsonl}
+  for f in "$LIVE"/*.session; do
+    sid=${f##*/}; sid=${sid%.session}; [[ $sid == "$SID" ]] && continue
+    sk=''; st=''; while IFS== read -r k v; do case $k in sock) sk=$v;; transcript) st=$v;; esac; done < "$f"
+    [[ $sk == "$CLAUDE_CODE_MESSAGING_SOCKET" && -n $st ]] || continue
+    st=${st//\\\\/\\}; st=${st//\\//}; st=${st%.jsonl}/subagents
+    [[ -d $st ]] && srcs+=("$st")
+  done
+  ((${#srcs[@]})) || return 0
+  echo "[PM live] 本窗剛換了新的對話編號(多半是登入帳號換了)。控制台正在把舊編號的子代理紀錄複製到新編號底下(數秒內完成),被中斷的子代理可照常用 SendMessage 接續;若回 No transcript found,等 30 秒再試一次,仍不行就依各子代理的輸出檔與寫進檔案的進度盤點後重派。"
+  # only agents touched in the last 48 h (a long-lived window forks again at every switch; older agents are not resumed)
+  ( local L=() f
+    while IFS= read -r -d '' f; do L+=("$f"); done < <(/usr/bin/find "${srcs[@]}" -maxdepth 1 -name 'agent-*' -mmin -2880 -print0)
+    if ((${#L[@]})); then mkdir -p "$newd/subagents" && cp -n -- "${L[@]}" "$newd/subagents/"; printf '%s|subagent_carry|%s files from %s dir(s) rc=%s\n' "$NOW" "${#L[@]}" "${#srcs[@]}" "$?" >> "$LIVE/$SID.events"; fi
+  ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null
+  return 0
+}
+
 # Script scan (a real incident: a subagent's own .ps1 defined `function Rd`; `rd` is the built-in alias of Remove-Item and aliases win
 # over functions, so every "read" deleted a file - the task board and every task file). The command text alone
 # showed only "powershell -File x.ps1". Before such a command runs, read the .ps1 (first 2000 lines, pure bash) and ASK the user when
@@ -137,6 +164,7 @@ SessionStart)
   # only a window with no state file yet gets busy.
   [[ $SRC == compact && -f $LIVE/$SID.state ]] || setstate busy
   ensure_watcher
+  [[ $SRC == fork ]] && carry_subagents
   if [[ $SRC == compact || $SRC == resume ]]; then
     echo "[PM live] 本窗剛經過 ${SRC}。開工前先做三件:1) 讀 ${PMW}/coordination/status/<本窗 T 號>.status.md 最後 10 行與其中 HANDOVER 段;2) 列出 ${PMW}/coordination/replies/ 內與本 T 號相關的 reply(找不到再看 ${PMW}/coordination/replies_archive/),逐則對帳「指派給本窗的動作」已做/未做;3) 才接續原工作。此提示不構成任何 push、gitlink bump、刪檔或對外動作的授權。"
   fi ;;
