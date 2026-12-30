@@ -21,6 +21,8 @@
 | `update_api` | `https://api.github.com` | 網址 | zip 安裝查版本、下載時用的 GitHub API 位址 | (通常不用填) |
 | `update_repo` | 官方 repo | `擁有者/名稱` | zip 安裝查新版時問 GitHub 的哪個 repo(git 安裝查的是你自己的 origin,不看這個) | (通常不用填) |
 | `framework_edit_warn` | `on` | `on`、`off` | 管家要改框架檔(`core\`、`addons\`、`docs\`、`setup.ps1`、`CLAUDE.md`…)時,先跳權限確認框說明「更新會換掉它,建議改放 `personal\` 或做成插件」:按允許才改(同一個窗、同一個檔之後不再問),按拒絕就不改。`off` = 不跳 | `framework_edit_warn=off` |
+| `heavy_mem_min` | 看電腦大小 | GB 數字 | [整套測試排隊](../how-to/test-queue.md):可用記憶體要有這麼多才開跑。預設 = 總記憶體的 20%,最少 2、最多 12 | `heavy_mem_min=4` |
+| `heavy_cpu_max` | `70` | 百分比 | 同上,CPU 用量在這個數字以下才開跑 | `heavy_cpu_max=80` |
 | `history` | `off` | `on`、`off` | 本機歷史庫:結窗、沉澱時把看板、任務檔、status、replies、`personal\` 存一版到 `.butler-history`(只在這台電腦,永不上傳),誤刪可以救回。需要 git。見 [本機歷史庫](../how-to/history.md);安裝時 `setup.ps1 -History on` 或 `-Ask` 第 7 題 | `history=on` |
 | `limit_inbox_lines` | `150` | 數字 | `/sediment` 發現 `INBOX.md` 超過這個行數時列給你看(只提醒,不自動搬) | `limit_inbox_lines=200` |
 | `limit_vq_lines` | `300` | 數字 | 同上,`VALIDATION_QUEUE.md` 的行數 | `limit_vq_lines=400` |

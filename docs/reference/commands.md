@@ -27,5 +27,6 @@
 | 指令 | 做什麼 |
 |---|---|
 | `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-manager.ps1` | 開管家窗 + 控制台。可加 `-Model <名>`、`-FixedName`(固定視窗名字)、`-Boot`(自動執行 `/boot`)、`-NoPanel`(不開控制台) |
+| `node core\tools\butler-heavy.mjs status` | 看整套測試的排隊狀況(需要 Node.js),見[整套測試排隊](../how-to/test-queue.md) |
 | `core\tools\butler-live.exe` | 只開控制台 |
 | `powershell -NoProfile -ExecutionPolicy Bypass -File core\tools\butler-account.ps1 -List` | 列出存好的帳號 |

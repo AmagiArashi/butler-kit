@@ -23,6 +23,7 @@
 | `core/tools/butler-manager-restart.ps1` | 重啟管家:請舊管家寫交接 → 等閒置 → 正常關閉 → 開新管家並等 `/boot`。狀態檔 `tmp\butler-mgr-restart.state`,控制台只負責顯示與寫回答檔 | UTF-8 有 BOM |
 | `core/tools/butler-session-env-clean.ps1` | 刪掉 `session-env` 裡重複的環境設定行;只刪和後面完全相同的行,檔案裡有任何看不懂的行就整檔不動 | 只能 ASCII |
 | `core/tools/butler-codex-health.ps1` | 讀 Codex 對話紀錄,判斷最近一次派工的結果;由 `butler-usage.ps1` 載入 | 只能 ASCII |
+| `core/tools/butler-heavy.mjs` | 整套測試排隊:鎖 = named pipe(持有者死掉自動放掉),順序 = `coordination/live/heavy-queue/*.json`,紀錄 = 同資料夾 `history.log`。測試:`node --test core/tools/tests/butler-heavy.test.mjs` | UTF-8 |
 | `core/tools/butler-nudge.ps1` | 對某個 claude.exe 的主控台寫一筆焦點事件和一筆視窗大小事件(不送按鍵),喚醒留言卡在佇列的窗;由控制台 `NoteStuckWatch` 呼叫。exit 0 = 已寫入、2 = pid 不對或不是 claude、5 = attach 失敗、6 = 開 CONIN$ 失敗、7 = 寫入失敗 | 只能 ASCII |
 | `addons/mascot/butler-live-mascot.ps1` | 桌面提醒角色:取代 Windows 通知;右鍵換角色 / 大小 / 收起通知面板(不刪提醒)/ 隱藏角色(只留 🐾,點了回來);控制台上方「🐱 桌面角色」「🔔 Windows 通知」兩個開關(通知關 = `tmp\butler-toast.off`,butler-toast.ps1 直接丟棄);點泡泡或角色 = 控制台最大化 + 停靠該窗(管家窗只切過去)。多件在等 = 清單卡(一窗一列,最多 4 列 + 還有 N 件;離開清單 = 已處理 →「✔ 已處理 · 下一件 →」,點了才停靠) | UTF-8 有 BOM |
 | `addons/slack/butler-live-slack.ps1` | Slack「推手機」:只看手動開關 `push_phone`(控制台頂列「📱 推手機」、角色右鍵、角色身上 📱)。紅件立即、黃件(decide)等滿 `yellow_after_min`、≥2 件時每 `digest_min` 最多一則彙總、`quiet` 時段只推紅;同一件一次(帳本 `tmp/butler-slack-sent.json`),重新打開開關 = 還在等的件補送一次;每小時上限 20 則。只送摘要(路徑換成 ‹路徑›)。`enabled=off` = 試跑,只寫 `tmp/butler-slack.log`。不經 Claude、不耗 token | UTF-8 有 BOM |

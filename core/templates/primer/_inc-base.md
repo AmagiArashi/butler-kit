@@ -18,6 +18,7 @@
 - **共用層不改鐵則**(哪些路徑算共用層見 `PM\personal\RULES.md`,沒列就問管家):非改不可 → 停,寫 request 給管家(改什麼/影響範圍/向後相容否),等 ack。勿棄他人 WIP。
 
 ### 修錯 / 驗收
+- **跑整套測試或整個專案的型別檢查前先排隊**(單檔、帶篩選的小測試不用):`node {PM}\core\tools\butler-heavy.mjs run --task T-xxx -- <原本的指令>`,用背景執行。結束碼 75 = 沒有跑,不是通過。沒裝 Node.js 就照原本的方式跑。
 - **先 log 定位再動 code**(勿憑舊 doc 大範圍推論);動 code 前回報 RC + 修法方向。
 - 未驗事實(來源版本/分支/資料形狀)一律實證(grep/log),不沿用 primer 假設。
 - 需外部環境(其他服務、QA 環境)才能驗的項,不可自判 Done → 標明並交管家排進 VALIDATION_QUEUE;「跑起來沒有 error ≠ 功能完整」。
