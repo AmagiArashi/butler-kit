@@ -90,6 +90,29 @@ function Btn($text, $click, $primary = $false, $size = 11) {
   $b.Add_MouseLeftButtonDown({ param($sender, $e) $e.Handled = $true }.GetNewClosure())
   $b.Add_MouseLeftButtonUp({ param($sender, $e) $e.Handled = $true; try { & $click } catch { Flash "error: $($_.Exception.Message)" $true } }.GetNewClosure()); return $b
 }
+# ---- 頂列開關(整顆變色 + 撥桿)----
+# 綠 = 開、暗灰 = 關、黃 = 只開一部分 / 隱藏中、紅 = 連不上。文字一律「圖示 名稱:狀態」,改狀態只呼叫 Tog-Set,不要直接改 Child
+function Tog-State([string]$v) {
+  if ($v -eq '開') { return 'on' }; if ($v -eq '關') { return 'off' }; if ($v -eq '連不上') { return 'bad' }
+  if ($v -match '^(\d+)/(\d+)$') { if ([int]$Matches[1] -eq 0) { return 'off' }; if ($Matches[1] -eq $Matches[2]) { return 'on' } }
+  return 'mid'
+}
+function Tog-Set($b, [string]$text) {
+  if (-not $b -or [string]$b.Tag.text -eq $text) { return }
+  $i = $text.LastIndexOf(':'); $nm = $text; $v = ''; if ($i -gt 0) { $nm = $text.Substring(0, $i); $v = $text.Substring($i + 1) }
+  $st = Tog-State $v
+  $p = @{ on = @('#2f7d4b', '#398f58', '#57b97a', '#ffffff'); mid = @('#6b5416', '#7d631d', '#e0b341', '#ffffff'); bad = @('#8f3324', '#a33d2c', '#e8634f', '#ffffff'); off = @('#181c22', '#232a33', '#2e3640', '#8a93a2') }[$st]
+  $row = HStack; $t1 = TB $nm 11 $p[3] ($st -ne 'off') $false; $t1.VerticalAlignment = 'Center'; [void]$row.Children.Add($t1)
+  if ($v -eq '開' -or $v -eq '關') {
+    $k = New-Object Windows.Shapes.Ellipse; $k.Width = 8; $k.Height = 8; $k.Margin = [Windows.Thickness]::new(2); $k.Fill = (Br $(if ($st -eq 'on') { '#ffffff' } else { '#8a93a2' })); $k.HorizontalAlignment = $(if ($st -eq 'on') { 'Right' } else { 'Left' })
+    $sw = New-Object Windows.Controls.Border; $sw.Width = 22; $sw.Height = 12; $sw.CornerRadius = [Windows.CornerRadius]::new(6); $sw.Background = (Br $(if ($st -eq 'on') { '#57b97a' } else { '#343c47' })); $sw.Child = $k; $sw.VerticalAlignment = 'Center'; $sw.Margin = [Windows.Thickness]::new(5, 0, 0, 0); [void]$row.Children.Add($sw)
+  } elseif ($v) { $t2 = TB $v 11 $p[3] ($st -ne 'off') $false; $t2.VerticalAlignment = 'Center'; $t2.Margin = [Windows.Thickness]::new(5, 0, 0, 0); [void]$row.Children.Add($t2) }
+  $b.Tag = @{ text = $text; state = $st; bg = $p[0]; hb = $p[1] }; $b.Child = $row; $b.BorderBrush = (Br $p[2]); $b.Background = (Br $(if ($b.IsMouseOver) { $p[1] } else { $p[0] }))
+}
+function Tog-Btn($text, $click) {   # Btn 自己的滑鼠進出會還原成一般底色,後掛的這兩個再蓋回開關的顏色
+  $b = Btn $text $click; $b.Padding = [Windows.Thickness]::new(7, 2, 7, 2); $b.Margin = [Windows.Thickness]::new(4, 0, 0, 0); Tog-Set $b $text
+  $b.Add_MouseEnter({ param($s, $e) $s.Background = (Br $s.Tag.hb) }.GetNewClosure()); $b.Add_MouseLeave({ param($s, $e) $s.Background = (Br $s.Tag.bg) }.GetNewClosure()); return $b
+}
 function Flash($text, $bad = $false) { $script:flash = $text; $script:flashAt = Get-Date; $script:flashBad = $bad
   if ($bad) { try { EvAdd 'err' $text } catch {} }   # red messages vanish after 40 s: keep them in the event list and the log
   if ($bad) { try { [IO.File]::AppendAllText("$PM\tmp\butler-live-ui.log", "$((Get-Date).ToString('MM-dd HH:mm:ss')) msg: $text`r`n", $U8) } catch {} }
@@ -2309,7 +2332,7 @@ if (Test-Path "$PSScriptRoot\butler-live-stage.ps1") { . "$PSScriptRoot\butler-l
 if (Test-Path "$PSScriptRoot\butler-live-wake.ps1") { . "$PSScriptRoot\butler-live-wake.ps1" }   # wake the manager when a new report / request shows up
 if (Test-Path "$PSScriptRoot\butler-live-dereg.ps1") { . "$PSScriptRoot\butler-live-dereg.ps1" }   # close flow: deregister by itself when every check passes
 if (Test-Path "$PSScriptRoot\butler-live-alerts.ps1") { . "$PSScriptRoot\butler-live-alerts.ps1" }   # toast de-dup, single taskbar flash, overlay badge
-if (Test-Path "$PM\addons\slack\butler-live-slack.ps1") { . "$PM\addons\slack\butler-live-slack.ps1"; try { Slack-EnsureCfg; $script:SlackBtn = Btn (Slack-BtnText) { Slack-Toggle }.GetNewClosure(); $script:SlackBtn.ToolTip = '推手機(Slack 私訊):打開後紅色件立刻推、黃色件等滿 20 分推;設定在 coordination\live\slack.cfg'; [void]$win.FindName('TopActions').Children.Insert(0, $script:SlackBtn); $script:ListenBtn = Btn (Listen-BtnText) { Listen-Toggle }.GetNewClosure(); $script:ListenBtn.ToolTip = 'Slack 傳話(緊急停止):關掉後 Slack 上的回覆不會再送進任何視窗'; [void]$win.FindName('TopActions').Children.Insert(1, $script:ListenBtn); $script:ApproveBtn = Btn (Approve-BtnText) { Approve-Toggle }.GetNewClosure(); $script:ApproveBtn.ToolTip = 'Slack 核准(階段 1):開啟前會先顯示風險說明;只能在這裡開,Slack 上只能關'; [void]$win.FindName('TopActions').Children.Insert(2, $script:ApproveBtn) } catch {} }   # Slack phase 1 (manual switch)
+if (Test-Path "$PM\addons\slack\butler-live-slack.ps1") { . "$PM\addons\slack\butler-live-slack.ps1"; try { Slack-EnsureCfg; $script:MasterBtn = Tog-Btn (Master-BtnText) { Slack-SetMaster (-not (Slack-On)) }.GetNewClosure(); $script:MasterBtn.ToolTip = 'Slack 總開關:有用 Slack 的人才需要開。關掉會收起所有 Slack 選項並停止收發,設定保留'; $script:SlackBtn = Tog-Btn (Slack-BtnText) { Slack-Toggle }.GetNewClosure(); $script:SlackBtn.ToolTip = '推手機(Slack 私訊):打開後紅色件立刻推、黃色件等滿 20 分推;設定在 coordination\live\slack.cfg'; [void]$win.FindName('TopActions').Children.Insert(0, $script:SlackBtn); $script:ListenBtn = Tog-Btn (Listen-BtnText) { Listen-Toggle }.GetNewClosure(); $script:ListenBtn.ToolTip = 'Slack 傳話(緊急停止):關掉後 Slack 上的回覆不會再送進任何視窗'; [void]$win.FindName('TopActions').Children.Insert(1, $script:ListenBtn); $script:ApproveBtn = Tog-Btn (Approve-BtnText) { Approve-Toggle }.GetNewClosure(); $script:ApproveBtn.ToolTip = 'Slack 核准(階段 1):開啟前會先顯示風險說明;只能在這裡開,Slack 上只能關'; [void]$win.FindName('TopActions').Children.Insert(2, $script:ApproveBtn); $script:OptBtn = Tog-Btn (Opt-BtnText) { Opt-Menu }.GetNewClosure(); $script:OptBtn.ToolTip = 'Slack 選項:短訊息與總覽、選項題按鈕、推送清單、全部核准;後三個開啟前會先顯示風險說明'; [void]$win.FindName('TopActions').Children.Insert(3, $script:OptBtn); [void]$win.FindName('TopActions').Children.Insert(0, $script:MasterBtn); Slack-Vis } catch {} }   # Slack phase 1 (manual switch)
 if (Test-Path "$PM\addons\mascot\butler-live-mascot.ps1") { . "$PM\addons\mascot\butler-live-mascot.ps1" }   # desktop mascot (replaces the Windows toast while the panel runs)
 # plugins (personal\plugins\*\ui.ps1 + plugin_dirs): script scope on purpose; init gets the window, status maps their wait types
 foreach ($bpf in (Get-ButlerPluginFiles 'ui.ps1' $PM)) { try { . $bpf } catch { Set-ButlerPluginError $bpf $_ } }

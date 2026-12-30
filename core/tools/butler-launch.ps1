@@ -160,7 +160,7 @@ if ($Resume) {
 # worker's pipe address works both ways. So the worker reports in first, and the manager learns its address
 # from the `from=` attribute. Manager peer name is written at manager boot to coordination/manager-peer.txt.
 $peerFile = Join-Path $pmRoot 'coordination\manager-peer.txt'   # kit root, not core\ (the old '..\coordination' never existed)
-$mgr = if (Test-Path $peerFile) { ([string](Get-Content $peerFile -TotalCount 1)).Trim() } else { '' }
+$mgr = if (Test-Path $peerFile) { ([string](Get-Content $peerFile -TotalCount 1 -Encoding UTF8)).Trim() } else { '' }
 if ($mgr) {
   $task1 += "Before anything else, use the SendMessage tool (load it with ToolSearch if it is deferred) to send exactly one line '$online' to the session named '$mgr' (the manager). "
   $task1 += "Afterwards, SendMessage '$mgr' only when you finish (report written) or hit a cross-window problem (coordination request written): one line with the task id and the file path. When you stop to wait for the user, do NOT message the manager; ask the user directly in this window (the console shows it). "

@@ -168,9 +168,9 @@ function Mascot-Init {
   try {
     $ta = $win.FindName('TopActions')
     if ($ta) {
-      $script:MascotPanelBtn = Btn (Mascot-PanelBtnText) { Mascot-ToggleEnabled }   # no GetNewClosure: $script: inside one points at the closure's own module
+      $script:MascotPanelBtn = Tog-Btn (Mascot-PanelBtnText) { Mascot-ToggleEnabled }   # no GetNewClosure: $script: inside one points at the closure's own module
       $script:MascotPanelBtn.ToolTip = "桌面$($MgrName)角色開/關(控制台照常運作;關掉時提醒改用 Windows 通知)"
-      $script:ToastPanelBtn = Btn (Mascot-ToastBtnText) { Mascot-ToggleToast }
+      $script:ToastPanelBtn = Tog-Btn (Mascot-ToastBtnText) { Mascot-ToggleToast }
       $script:ToastPanelBtn.ToolTip = 'Windows 原生通知開/關(角色關閉或隱藏時,提醒走這裡;關掉就只剩控制台畫面)'
       [void]$ta.Children.Insert(0, $script:ToastPanelBtn); [void]$ta.Children.Insert(0, $script:MascotPanelBtn)
     }
@@ -183,8 +183,8 @@ function Mascot-ToggleToast { Mascot-SetToast (-not (Mascot-ToastOn)) }
 function Mascot-PanelBtnText { if ([int]$script:MascotCfg.enabled -ne 1) { '🐱 桌面角色:關' } elseif ([int]$script:MascotCfg.hidden -eq 1) { '🐱 桌面角色:隱藏中' } else { '🐱 桌面角色:開' } }
 function Mascot-ToastBtnText { if (Mascot-ToastOn) { '🔔 Windows 通知:開' } else { '🔔 Windows 通知:關' } }
 function Mascot-UiRefresh {
-  try { if ($script:MascotPanelBtn) { $script:MascotPanelBtn.Child.Text = (Mascot-PanelBtnText) } } catch {}
-  try { if ($script:ToastPanelBtn) { $script:ToastPanelBtn.Child.Text = (Mascot-ToastBtnText) } } catch {}
+  try { if ($script:MascotPanelBtn) { Tog-Set $script:MascotPanelBtn (Mascot-PanelBtnText) } } catch {}
+  try { if ($script:ToastPanelBtn) { Tog-Set $script:ToastPanelBtn (Mascot-ToastBtnText) } } catch {}
 }
 # character vs paw vs nothing
 function Mascot-ApplyMode {
@@ -227,7 +227,7 @@ function Mascot-Menu {
   if (Get-Command Slack-SetPush -ErrorAction SilentlyContinue) {
     $a = New-Object Windows.Controls.MenuItem; $a.Header = '📱 推手機(Slack 私訊)'; $a.IsCheckable = $true; $a.IsChecked = (Slack-PushOn)
     $a.Add_Click({ param($s, $e) Slack-SetPush $s.IsChecked }); $script:MascotPushMI = $a; [void]$cm.Items.Add($a)
-    [void]$cm.Items.Add((New-Object Windows.Controls.Separator))
+    $script:MascotPushSep = New-Object Windows.Controls.Separator; [void]$cm.Items.Add($script:MascotPushSep); if (Get-Command Slack-Vis -ErrorAction SilentlyContinue) { Slack-Vis }   # Slack 沒啟用就不列
   }
   $a = New-Object Windows.Controls.MenuItem; $a.Header = '開控制台(放到最大)'; $a.Add_Click({ Mascot-ShowPanel }); [void]$cm.Items.Add($a)
   $a = New-Object Windows.Controls.MenuItem; $a.Header = '關閉通知面板'; $a.Add_Click({ Mascot-ToggleCollapse }); $script:MascotFoldMI = $a; [void]$cm.Items.Add($a)
